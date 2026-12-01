@@ -79,10 +79,27 @@ const ICONS = [
   <svg key="c" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2" /><circle cx="12" cy="10" r="2.5" /><path d="M9 20l3-3 3 3" /></svg>,
 ];
 
-interface Props { lang?: Lang; onRegister: () => void }
+export interface HomeSectionsContent {
+  pathT: string;
+  steps: { t: string; d: string }[];
+  fmtT: string;
+  fmt: { t: string; d: string }[];
+  toolsT: string;
+  tools: { g: string; i: string[] }[];
+  fitT: string;
+  fit: string[];
+  noteT: string;
+  noteD: string;
+  faqT: string;
+  faq: { q: string; a: string }[];
+  bandT: string;
+  register: string;
+}
 
-export default function HomeSections({ lang = "bn", onRegister }: Props) {
-  const T = TXT[lang];
+interface Props { lang?: Lang; onRegister: () => void; content?: HomeSectionsContent }
+
+export default function HomeSections({ lang = "bn", onRegister, content }: Props) {
+  const T = content || TXT[lang];
   return (
     <div className="hm">
       <div className="hm-wrap">

@@ -1,4 +1,6 @@
 import type { Language } from '../context/LanguageContext';
+import type { CourseItem } from './courses';
+
 
 export const PLACEHOLDER_CONTENT = false;
 
@@ -74,24 +76,6 @@ export interface FaqItem {
 export const FAQ_ITEMS_BN: FaqItem[] = [];
 export const FAQ_ITEMS_EN: FaqItem[] = [];
 
-export interface CourseItem {
-  id: string;
-  badge?: string;
-  badgeType?: 'popular' | 'upcoming' | 'new';
-  title: string;
-  titleEn?: string;
-  description: string;
-  descriptionEn?: string;
-  date: string;
-  dateEn?: string;
-  time: string;
-  timeEn?: string;
-  originalPrice: number;
-  discountedPrice: number;
-  image: string;
-  seatsTotal?: number;
-  seatsBooked?: number;
-}
 
 export const DEFAULT_COURSES_BN: CourseItem[] = [];
 export const DEFAULT_COURSES_EN: CourseItem[] = [];
@@ -113,7 +97,7 @@ export const HERO_SLIDES_EN: HeroSlideItem[] = [];
 
 export interface WhyChooseUsItem {
   id: string;
-  icon: string;
+  iconType: string;
   title: string;
   titleEn: string;
   description: string;

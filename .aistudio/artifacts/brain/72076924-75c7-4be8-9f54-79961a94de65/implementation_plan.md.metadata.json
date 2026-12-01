@@ -1,6 +1,0 @@
-{
-  "summary":  "Implementation plan for moving promo codes to the payment page, building the Admin Promo Code Manager, and adding server-side validation and usage counter persistence.",
-  "updatedAt":  "2026-10-24T05:54:46.930248424Z",
-  "requestFeedback":  true,
-  "userFacing":  true
-}

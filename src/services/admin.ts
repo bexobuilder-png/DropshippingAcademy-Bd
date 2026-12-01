@@ -7,16 +7,17 @@ import {
 import {
   LOCAL_WAITLIST_ENTRIES_KEY,
   WaitlistDbRow,
+  normalizeOtpDigits,
+  translateSupabaseAuthError,
+  verifySupabaseEmailOtp,
 } from './waitlist';
 
-const ADMIN_DEMO_SESSION_KEY = 'da_admin_demo_session_v1';
 const FOUNDERS_STORAGE_KEY = 'da_founders_custom_v1';
 const FOUNDERS_CLEARED_KEY = 'da_founders_cleared_v1';
 const FOUNDER_STORY_STORAGE_KEY = 'da_founder_story_custom_v1';
 
 export const ALLOWED_ADMIN_EMAILS = [
   'bexobuilder@gmail.com',
-  'rohit007jsr@gmail.com',
 ];
 
 export function isAllowedAdminEmail(email: string | null | undefined): boolean {
@@ -36,12 +37,7 @@ export interface FounderStoryConfig {
  */
 export async function getAdminSessionEmail(): Promise<string | null> {
   if (!isSupabaseConfigured) {
-    try {
-      const saved = sessionStorage.getItem(ADMIN_DEMO_SESSION_KEY);
-      return isAllowedAdminEmail(saved) ? saved : null;
-    } catch {
-      return null;
-    }
+    return null;
   }
 
   try {
@@ -73,13 +69,12 @@ export async function sendAdminLoginOtp(email: string): Promise<{
     return {
       success: false,
       error:
-        'Access denied. Only authorized admin emails (bexobuilder@gmail.com or rohit007jsr@gmail.com) are permitted.',
+        'Access denied. Only authorized admin emails (bexobuilder@gmail.com) are permitted.',
     };
   }
 
   if (!isSupabaseConfigured) {
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    return { success: true, demoMode: true };
+    return { success: false, error: 'Database service is not configured. Please contact the system administrator.' };
   }
 
   try {
@@ -93,15 +88,15 @@ export async function sendAdminLoginOtp(email: string): Promise<{
     if (error) {
       return {
         success: false,
-        error: error.message || 'Failed to send verification code.',
+        error: translateSupabaseAuthError(error.message),
       };
     }
 
     return { success: true };
-  } catch {
+  } catch (err: any) {
     return {
       success: false,
-      error: 'Network error while sending verification code.',
+      error: translateSupabaseAuthError(err?.message || 'Failed to fetch'),
     };
   }
 }
@@ -118,7 +113,7 @@ export async function verifyAdminLoginOtp(
   error?: string;
 }> {
   const normalized = email.trim().toLowerCase();
-  const cleanToken = token.trim();
+  const cleanToken = normalizeOtpDigits(token);
 
   if (!isAllowedAdminEmail(normalized)) {
     return {
@@ -128,39 +123,26 @@ export async function verifyAdminLoginOtp(
   }
 
   if (!/^\d{6}$/.test(cleanToken)) {
-    return { success: false, error: 'Please enter a valid 6-digit code.' };
+    return { success: false, error: 'অনুগ্রহ করে সঠিক ৬-ডিজিটের কোড লিখুন।' };
   }
 
   if (!isSupabaseConfigured) {
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    if (cleanToken === '000000') {
-      return { success: false, error: 'Invalid verification code.' };
-    }
-    try {
-      sessionStorage.setItem(ADMIN_DEMO_SESSION_KEY, normalized);
-    } catch {
-      // Ignore
-    }
-    return { success: true, adminEmail: normalized };
+    return { success: false, error: 'Database service is not configured.' };
   }
 
   try {
-    const { data, error } = await supabase.auth.verifyOtp({
-      email: normalized,
-      token: cleanToken,
-      type: 'email',
-    });
-
-    if (error || !data.session?.user) {
+    const verifyRes = await verifySupabaseEmailOtp(normalized, cleanToken);
+    if (!verifyRes.success) {
       return {
         success: false,
         error:
-          error?.message ||
-          'Invalid or expired 6-digit code. Please request a new code.',
+          verifyRes.error ||
+          'ভুল বা মেয়াদোত্তীর্ণ ৬-ডিজিটের কোড। অনুগ্রহ করে নতুন কোড পাঠান।',
       };
     }
 
-    const verifiedEmail = (data.session.user.email || normalized).toLowerCase();
+    const { data: sessionData } = await supabase.auth.getSession();
+    const verifiedEmail = (sessionData.session?.user?.email || normalized).toLowerCase();
     if (!isAllowedAdminEmail(verifiedEmail)) {
       await supabase.auth.signOut();
       return {
@@ -173,20 +155,15 @@ export async function verifyAdminLoginOtp(
       success: true,
       adminEmail: verifiedEmail,
     };
-  } catch {
+  } catch (err: any) {
     return {
       success: false,
-      error: 'Network error while verifying code.',
+      error: translateSupabaseAuthError(err?.message || 'Failed to fetch'),
     };
   }
 }
 
 export async function signOutAdmin(): Promise<void> {
-  try {
-    sessionStorage.removeItem(ADMIN_DEMO_SESSION_KEY);
-  } catch {
-    // Ignore
-  }
   if (isSupabaseConfigured) {
     await supabase.auth.signOut();
   }
@@ -199,17 +176,8 @@ export async function fetchAllWaitlistUsers(): Promise<{
   rows: WaitlistDbRow[];
   error?: string;
 }> {
-  const getLocalRows = (): WaitlistDbRow[] => {
-    try {
-      const raw = localStorage.getItem(LOCAL_WAITLIST_ENTRIES_KEY);
-      return raw ? (JSON.parse(raw) as WaitlistDbRow[]) : [];
-    } catch {
-      return [];
-    }
-  };
-
   if (!isSupabaseConfigured) {
-    return { rows: getLocalRows() };
+    return { rows: [], error: 'Database service is not configured.' };
   }
 
   try {
@@ -220,16 +188,16 @@ export async function fetchAllWaitlistUsers(): Promise<{
 
     if (error) {
       return {
-        rows: getLocalRows(),
+        rows: [],
         error: error.message,
       };
     }
 
     return { rows: (data as WaitlistDbRow[]) || [] };
-  } catch {
+  } catch (err: any) {
     return {
-      rows: getLocalRows(),
-      error: 'Could not load waitlist records from Supabase.',
+      rows: [],
+      error: err?.message || 'Could not load waitlist records from Supabase.',
     };
   }
 }
@@ -241,40 +209,8 @@ export async function updateWaitlistStatus(
   id: string,
   status: 'pending' | 'approved' | 'rejected' | 'contacted'
 ): Promise<{ success: boolean; error?: string }> {
-  // Update local fallback if present
-  try {
-    const raw = localStorage.getItem(LOCAL_WAITLIST_ENTRIES_KEY);
-    if (raw) {
-      const list = JSON.parse(raw) as WaitlistDbRow[];
-      const updated = list.map((r) => (r.id === id ? { ...r, status } : r));
-      localStorage.setItem(LOCAL_WAITLIST_ENTRIES_KEY, JSON.stringify(updated));
-
-      // Also check if currently active session belongs to this user
-      const sessionRaw = localStorage.getItem('da_user_session_v2');
-      if (sessionRaw) {
-        const currentSession = JSON.parse(sessionRaw);
-        const match = list.find((r) => r.id === id);
-        if (
-          match &&
-          (currentSession.id === id ||
-            currentSession.email.toLowerCase() === match.email.toLowerCase())
-        ) {
-          localStorage.setItem(
-            'da_user_session_v2',
-            JSON.stringify({ ...currentSession, status })
-          );
-          window.dispatchEvent(new CustomEvent('da-auth-session-updated'));
-        }
-      }
-    }
-  } catch {
-    // Ignore
-  }
-
-  window.dispatchEvent(new Event('waitlist-entries-updated'));
-
   if (!isSupabaseConfigured) {
-    return { success: true };
+    return { success: false, error: 'Database service is not configured.' };
   }
 
   try {
@@ -286,6 +222,7 @@ export async function updateWaitlistStatus(
     if (error) {
       return { success: false, error: error.message };
     }
+    window.dispatchEvent(new Event('waitlist-entries-updated'));
     return { success: true };
   } catch {
     return { success: false, error: 'Failed to update status.' };
@@ -351,21 +288,8 @@ export async function sendWaitlistStatusEmail(params: StatusEmailParams): Promis
 export async function deleteWaitlistEntry(
   id: string
 ): Promise<{ success: boolean; error?: string }> {
-  try {
-    const raw = localStorage.getItem(LOCAL_WAITLIST_ENTRIES_KEY);
-    if (raw) {
-      const list = JSON.parse(raw) as WaitlistDbRow[];
-      localStorage.setItem(
-        LOCAL_WAITLIST_ENTRIES_KEY,
-        JSON.stringify(list.filter((r) => r.id !== id))
-      );
-    }
-  } catch {
-    // Ignore
-  }
-
   if (!isSupabaseConfigured) {
-    return { success: true };
+    return { success: false, error: 'Database service is not configured.' };
   }
 
   try {
@@ -373,6 +297,7 @@ export async function deleteWaitlistEntry(
     if (error) {
       return { success: false, error: error.message };
     }
+    window.dispatchEvent(new Event('waitlist-entries-updated'));
     return { success: true };
   } catch {
     return { success: false, error: 'Failed to delete waitlist record.' };
@@ -429,18 +354,7 @@ export function loadLocalFounders(): FounderProfile[] {
 }
 
 function saveLocalFounders(founders: FounderProfile[], explicitlyCleared = false): void {
-  try {
-    if (explicitlyCleared) {
-      localStorage.setItem(FOUNDERS_CLEARED_KEY, 'true');
-      localStorage.setItem(FOUNDERS_STORAGE_KEY, JSON.stringify([]));
-    } else {
-      localStorage.removeItem(FOUNDERS_CLEARED_KEY);
-      localStorage.setItem(FOUNDERS_STORAGE_KEY, JSON.stringify(founders));
-    }
-    window.dispatchEvent(new Event('founders-updated'));
-  } catch {
-    // Ignore
-  }
+  // No-op
 }
 
 /**
@@ -449,7 +363,7 @@ function saveLocalFounders(founders: FounderProfile[], explicitlyCleared = false
  */
 export async function fetchFoundersList(): Promise<FounderProfile[]> {
   if (!isSupabaseConfigured) {
-    return loadLocalFounders();
+    return [];
   }
 
   try {
@@ -459,54 +373,12 @@ export async function fetchFoundersList(): Promise<FounderProfile[]> {
       .order('sort_order', { ascending: true })
       .order('created_at', { ascending: true });
 
-    if (error) {
-      return loadLocalFounders();
+    if (!error && Array.isArray(data)) {
+      return (data as SupabaseFounderRow[]).map(mapRowToFounderProfile);
     }
-
-    if (data && data.length > 0) {
-      const mapped = (data as SupabaseFounderRow[]).map(mapRowToFounderProfile);
-      saveLocalFounders(mapped, false);
-      return mapped;
-    }
-
-    // If Supabase table is empty, seed it with DEFAULT_FOUNDERS so all devices share them
-    try {
-      const seedPayloads = DEFAULT_FOUNDERS.map((f, index) => ({
-        name: f.name,
-        role: f.role,
-        specialty: f.specialty,
-        short_bio: f.shortBio,
-        photo_url: f.photo,
-        alt: f.alt,
-        rotation_class: f.rotationClass,
-        backdrop_color: f.backdropColor,
-        sort_order: index + 1,
-      }));
-
-      const { data: insertedData, error: insertError } = await supabase
-        .from('founders')
-        .insert(seedPayloads)
-        .select('*');
-
-      if (!insertError && insertedData && insertedData.length > 0) {
-        const mapped = (insertedData as SupabaseFounderRow[]).map(
-          mapRowToFounderProfile
-        );
-        saveLocalFounders(mapped, false);
-        return mapped;
-      }
-    } catch {
-      // Ignore seeding error
-    }
-
-    const isCleared = localStorage.getItem(FOUNDERS_CLEARED_KEY) === 'true';
-    if (isCleared) {
-      return [];
-    }
-
-    return loadLocalFounders();
+    return [];
   } catch {
-    return loadLocalFounders();
+    return [];
   }
 }
 

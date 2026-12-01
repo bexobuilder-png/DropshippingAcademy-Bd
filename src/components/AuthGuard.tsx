@@ -39,6 +39,7 @@ export const AuthGuardModal: React.FC<AuthGuardModalProps> = ({
   const [errorCode, setErrorCode] = useState<string>('');
   const [noticeMsg, setNoticeMsg] = useState('');
   const [maskedEmailHint, setMaskedEmailHint] = useState<string>('');
+  const [targetEmail, setTargetEmail] = useState<string>('');
 
   if (!isOpen) return null;
 
@@ -81,6 +82,8 @@ export const AuthGuardModal: React.FC<AuthGuardModalProps> = ({
     }
 
     setMaskedEmailHint(result.maskedEmail || '');
+    setTargetEmail(result.targetEmail || '');
+    setOtpToken('');
     setLoginStep(2);
 
     const baseNotice = result.maskedEmail
@@ -93,11 +96,7 @@ export const AuthGuardModal: React.FC<AuthGuardModalProps> = ({
           'A 6-digit verification code has been sent to your email.'
         );
 
-    setNoticeMsg(
-      result.demoOtp
-        ? `${baseNotice} (Test Code: ${result.demoOtp})`
-        : baseNotice
-    );
+    setNoticeMsg(baseNotice);
   };
 
   const handleVerifyCode = async (e: React.FormEvent) => {
@@ -115,7 +114,7 @@ export const AuthGuardModal: React.FC<AuthGuardModalProps> = ({
     }
 
     setIsLoading(true);
-    const result = await verifyQuickLoginOtp(identifier, otpToken);
+    const result = await verifyQuickLoginOtp(identifier, otpToken, targetEmail || undefined);
     setIsLoading(false);
 
     if (!result.success || !result.session) {

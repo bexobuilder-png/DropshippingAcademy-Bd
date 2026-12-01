@@ -34,9 +34,7 @@ export const TestimonialCard: React.FC<TestimonialCardProps> = ({ item }) => {
         <div className="flex items-center justify-between gap-2 mb-4">
           <StarRatingSvg count={5} className="w-4 h-4" />
           <span className="text-[12px] text-[#813502] font-bold px-2.5 py-0.5 rounded-[50px] bg-[#fbf9ef] border border-[#171412]/25">
-            {item.isPlaceholder
-              ? t('প্রিভিউ মতামত', 'Preview Feedback')
-              : item.tag}
+            {item.tag}
           </span>
         </div>
 

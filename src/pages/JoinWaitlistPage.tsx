@@ -349,6 +349,7 @@ export const JoinWaitlistPage: React.FC<JoinWaitlistPageProps> = ({
     setIsVerifying(true);
     const result = await verifyEmailOtpAndInsertWaitlist(
       parsedOtp.data.token,
+      formData.email,
       formData
     );
     setIsVerifying(false);
@@ -391,6 +392,7 @@ export const JoinWaitlistPage: React.FC<JoinWaitlistPageProps> = ({
       return;
     }
 
+    setOtpToken('');
     setResendCooldown(60);
     setOtpStatusMsg(
       t(
@@ -693,18 +695,6 @@ export const JoinWaitlistPage: React.FC<JoinWaitlistPageProps> = ({
                 </button>
               </div>
 
-              {!isSupabaseConfigured && (
-                <div
-                  role="status"
-                  className="mb-6 p-4 rounded-[12px] bg-[#ffc765]/30 border border-[#171412]/25 text-[13px] text-[#171412]"
-                >
-                  <strong>Preview Mode:</strong>{' '}
-                  {t(
-                    'যেকোনো ৬-ডিজিটের কোড (যেমন: 123456) দিয়ে ভেরিফিকেশন সম্পন্ন করুন।',
-                    'Enter any 6-digit code (e.g. 123456) to complete verification.'
-                  )}
-                </div>
-              )}
 
               {otpStatusMsg && (
                 <div

@@ -2,15 +2,17 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { useLanguage } from '../context/LanguageContext';
-import { CourseItem, PromoCodeItem } from '../config/courses';
+import { CourseItem, PromoCodeItem, ALLOWED_CATEGORIES } from '../config/courses';
 import { fetchCoursesList, fetchPromoCodesList, evaluatePromoCode, incrementPromoUsage, PromoValidationResult } from '../services/courses';
-import { StudentEnrollment, verifyEmailOtpAndEnroll, submitStudentEnrollment } from '../services/enrollments';
+import { StudentEnrollment, verifyRegistrationEmailOtp, submitStudentEnrollment } from '../services/enrollments';
 import { sendEmailVerificationOtp, maskEmailAddress } from '../services/waitlist';
-import { getCurrentUserSession, setCurrentUserSession } from '../services/auth';
+import { getCurrentUserSession, setCurrentUserSession, setAccountPasswordAfterVerification } from '../services/auth';
+import { fetchSiteSectionContent } from '../services/admin';
 import { OtpInput } from '../components/OtpInput';
 import { Button } from '../components/Button';
 import { ArrowRightSvgIcon, CheckSvgIcon, AlertCircleSvgIcon } from '../components/svg/NavIcons';
 import { AnimKind } from '../components/EduAnimation';
+import { Eye, EyeOff } from 'lucide-react';
 
 type FlowStep = 'CATALOG' | 'FORM' | 'VERIFY' | 'PAYMENT' | 'SUCCESS';
 
@@ -34,7 +36,7 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({ setAnim, set
   const [step, setStep] = useState<FlowStep>('CATALOG');
   const [courses, setCourses] = useState<CourseItem[]>([]);
   const [loadingCourses, setLoadingCourses] = useState(true);
-  const [activeCategory, setActiveCategory] = useState<string>('ড্রপশিপিং অ্যান্ড রিসেলিং');
+  const [activeCategory, setActiveCategory] = useState<string>(ALLOWED_CATEGORIES[0]);
   const [selectedCourse, setSelectedCourse] = useState<CourseItem | null>(null);
 
   // Form state
@@ -42,6 +44,10 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({ setAnim, set
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [district, setDistrict] = useState('ঢাকা');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   // Promo state (moves to Payment page)
   const [promoCode, setPromoCode] = useState('');
@@ -58,6 +64,7 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({ setAnim, set
   // OTP state
   const [otpToken, setOtpToken] = useState('');
   const [otpError, setOtpError] = useState('');
+  const [otpStatusMsg, setOtpStatusMsg] = useState('');
   const [isSendingOtp, setIsSendingOtp] = useState(false);
   const [isVerifying, setIsVerifying] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
@@ -66,17 +73,28 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({ setAnim, set
   const [submittedData, setSubmittedData] = useState<StudentEnrollment | null>(null);
   const [formError, setFormError] = useState('');
 
-  const PAYMENT_NUMBERS = {
-    bKash: '01886-234567',
-    Nagad: '01712-345678',
-    Rocket: '01911-223344',
-  };
+  const [paymentNumbers, setPaymentNumbers] = useState<{
+    bKash: string;
+    Nagad: string;
+    Rocket: string;
+  }>({
+    bKash: '01XXXXXXXXX',
+    Nagad: '01XXXXXXXXX',
+    Rocket: '01XXXXXXXXX',
+  });
 
   useEffect(() => {
     fetchCoursesList().then((list) => {
       const activeCourses = list.filter((c) => c.isActive !== false && c.isVisible !== false);
       setCourses(activeCourses);
       setLoadingCourses(false);
+
+      if (activeCourses.length > 0) {
+        const foundAllowed = activeCourses.find(c => ALLOWED_CATEGORIES.includes(c.category as any));
+        if (foundAllowed) {
+          setActiveCategory(foundAllowed.category);
+        }
+      }
 
       // Handle courseId from URL
       const params = new URLSearchParams(window.location.search);
@@ -90,7 +108,24 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({ setAnim, set
       }
     });
     fetchPromoCodesList().then((codes) => setPromoCodesList(codes));
+    fetchSiteSectionContent('payment_settings', { bKash: '01XXXXXXXXX', Nagad: '01XXXXXXXXX' }).then((data) => {
+      if (data && (data.bKash || data.Nagad)) {
+        setPaymentNumbers((prev) => ({
+          ...prev,
+          bKash: data.bKash || prev.bKash,
+          Nagad: data.Nagad || prev.Nagad,
+        }));
+      }
+    });
   }, []);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setResendCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resendCooldown]);
 
   // Check if user is already logged in
   useEffect(() => {
@@ -164,8 +199,18 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({ setAnim, set
       return;
     }
 
-    if (!email.includes('@')) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       setFormError('সঠিক ইমেইল ঠিকানা দিন।');
+      return;
+    }
+
+    if (password.length < 6) {
+      setFormError('পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।');
+      return;
+    }
+
+    if (password !== confirmPassword) {
+      setFormError('পাসওয়ার্ড এবং কনফার্ম পাসওয়ার্ড মিলছে না।');
       return;
     }
 
@@ -177,13 +222,18 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({ setAnim, set
     
     const res = await sendEmailVerificationOtp(email);
     
-    // Minimum wait for animation visibility
-    await new Promise(resolve => setTimeout(resolve, 3600));
+    // Minimum wait for animation visibility only when OTP request succeeds
+    if (res.success) {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+    }
     
     setIsSendingOtp(false);
     if (setAnim) setAnim(null);
 
     if (res.success) {
+      setOtpToken('');
+      setOtpError('');
+      setOtpStatusMsg('');
       setStep('VERIFY');
       setResendCooldown(60);
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -194,36 +244,59 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({ setAnim, set
 
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (otpToken.length !== 6) return;
+    if (isVerifying) return;
 
     setIsVerifying(true);
     setOtpError('');
+    setOtpStatusMsg('');
 
-    const res = await verifyEmailOtpAndEnroll(otpToken, email, {
-      courseId: selectedCourse!.id,
-      courseTitle: selectedCourse!.title,
-      courseCategory: selectedCourse!.category,
-      studentName: name.trim(),
-      studentPhone: phone.trim(),
-      studentEmail: email.trim(),
+    const res = await verifyRegistrationEmailOtp(otpToken, email);
+
+    if (!res.success) {
+      setIsVerifying(false);
+      setOtpError(res.error || 'ভেরিফিকেশন ব্যর্থ হয়েছে। সঠিক কোড দিন।');
+      return;
+    }
+
+    // Set real Supabase Auth password right after Gmail OTP verification
+    const pwRes = await setAccountPasswordAfterVerification(password, {
+      full_name: name.trim(),
+      phone: phone.trim(),
       district: district.trim(),
-      enrollmentType: 'payment',
-      amountPaid: selectedCourse!.discountPrice ?? selectedCourse!.price,
     });
 
-    setIsVerifying(false);
-    if (res.success && res.enrollment) {
-      setSubmittedData(res.enrollment);
-      setStep('PAYMENT');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    } else {
-      setOtpError(res.error || 'ভেরিফিকেশন ব্যর্থ হয়েছে। সঠিক কোড দিন।');
+    if (!pwRes.success) {
+      setIsVerifying(false);
+      setOtpError(pwRes.error || 'পাসওয়ার্ড সেট করা সম্ভব হয়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
+      return;
     }
+
+    setPassword('');
+    setConfirmPassword('');
+    setIsVerifying(false);
+
+    setCurrentUserSession({
+      id: res.userId || `user-${Date.now()}`,
+      firstName: name.trim().split(' ')[0] || name.trim(),
+      lastName: name.trim().split(' ').slice(1).join(' ') || '',
+      email: email.trim().toLowerCase(),
+      phone: phone.trim(),
+      district: district.trim(),
+      status: 'pending',
+      registeredAt: new Date().toISOString(),
+    });
+    setStep('PAYMENT');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handlePaymentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!senderPhone.trim() || !trxId.trim()) {
+    const originalFee = selectedCourse!.discountPrice ?? selectedCourse!.price;
+    const finalFee = appliedPromo ? appliedPromo.finalPrice : originalFee;
+    const requiresPaymentDetails =
+      selectedCourse!.enrollmentType !== 'promo_only' && finalFee > 0;
+
+    if (requiresPaymentDetails && (!senderPhone.trim() || !trxId.trim())) {
       setFormError('পেমেন্ট তথ্য প্রদান করুন।');
       return;
     }
@@ -236,9 +309,6 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({ setAnim, set
       await incrementPromoUsage(appliedPromo.code);
     }
 
-    const originalFee = selectedCourse!.discountPrice ?? selectedCourse!.price;
-    const finalFee = appliedPromo ? appliedPromo.finalPrice : originalFee;
-
     const finalPayload: StudentEnrollment = {
       id: submittedData?.id || `enr-${Date.now()}`,
       courseId: selectedCourse!.id,
@@ -246,19 +316,24 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({ setAnim, set
       courseCategory: selectedCourse!.category,
       studentName: name.trim(),
       studentPhone: phone.trim(),
-      studentEmail: email.trim(),
+      studentEmail: email.trim().toLowerCase(),
       district: district.trim(),
-      enrollmentType: finalFee === 0 ? 'promo_only' : 'payment',
+      enrollmentType: !requiresPaymentDetails ? 'promo_only' : 'payment',
       promoCodeUsed: appliedPromo ? appliedPromo.code : undefined,
-      paymentMethod: paymentMethod,
-      senderPhone: senderPhone.trim(),
-      trxId: trxId.trim().toUpperCase(),
+      paymentMethod: requiresPaymentDetails ? paymentMethod : undefined,
+      senderPhone: requiresPaymentDetails ? senderPhone.trim() : undefined,
+      trxId: requiresPaymentDetails ? trxId.trim().toUpperCase() : undefined,
       amountPaid: finalFee,
       status: 'pending',
       createdAt: new Date().toISOString(),
     };
 
-    await submitStudentEnrollment(finalPayload);
+    const enrollRes = await submitStudentEnrollment(finalPayload);
+    if (!enrollRes.success) {
+      setIsVerifying(false);
+      setFormError(enrollRes.error || 'ভর্তি আবেদন জমা দেওয়া সম্ভব হয়নি। আবার চেষ্টা করুন।');
+      return;
+    }
 
     // Persist session for ProfilePage
     setCurrentUserSession({
@@ -275,22 +350,30 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({ setAnim, set
     if (setAnim) {
       if (setAnimRunKey) setAnimRunKey(k => k + 1);
       setAnim('success');
-      await new Promise(resolve => setTimeout(resolve, 3800));
+      await new Promise(resolve => setTimeout(resolve, 2500));
       setAnim(null);
     }
 
-    setSubmittedData(finalPayload);
+    setSubmittedData(enrollRes.enrollment || finalPayload);
     setStep('SUCCESS');
     setIsVerifying(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleResendOtp = async () => {
-    if (resendCooldown > 0) return;
+    if (resendCooldown > 0 || isSendingOtp) return;
+    setOtpError('');
+    setOtpStatusMsg('');
     setIsSendingOtp(true);
-    await sendEmailVerificationOtp(email);
+    const res = await sendEmailVerificationOtp(email);
     setIsSendingOtp(false);
-    setResendCooldown(60);
+    if (res.success) {
+      setOtpToken('');
+      setResendCooldown(60);
+      setOtpStatusMsg('আপনার ইমেইলে নতুন একটি ৬-ডিজিটের কোড পাঠানো হয়েছে।');
+    } else {
+      setOtpError(res.error || 'পুনরায় কোড পাঠানো যায়নি। একটু পর আবার চেষ্টা করুন।');
+    }
   };
 
   const originalPrice = selectedCourse ? (selectedCourse.discountPrice ?? selectedCourse.price) : 0;
@@ -328,54 +411,53 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({ setAnim, set
               {/* Category Tabs */}
 
               <div className="flex flex-col md:flex-row gap-4 max-w-4xl mx-auto">
-                <button
-                  onClick={() => setActiveCategory('ড্রপশিপিং অ্যান্ড রিসেলিং')}
-                  className={`flex-1 p-6 rounded-2xl border transition-all flex items-center justify-center gap-4 ${
-                    activeCategory === 'ড্রপশিপিং রিসেলিং'
-                      ? 'bg-[#059669] border-[#171412] text-white shadow-[6px_6px_0px_#171412]'
-                      : 'bg-white border-[#171412]/10 text-[#171412] hover:border-[#059669]'
-                  }`}
-                >
-                  <div className={`p-3 rounded-xl ${activeCategory === 'ড্রপশিপিং রিসেলিং' ? 'bg-white/20' : 'bg-[#f0fdf4]'}`}>
-                    <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 11-4 0 2 2 0 014 0z"></path></svg>
-                  </div>
-                  <div className="text-left">
-                    <p className="font-black text-lg">Dropshipping & Reselling</p>
-                    <p className="text-[10px] font-bold opacity-70 uppercase tracking-widest">(ড্রপশিপিং অ্যান্ড রিসেলিং)</p>
-                  </div>
-                </button>
-
-                <button
-                  onClick={() => setActiveCategory('গ্লোবাল ড্রপশিপিং')}
-                  className={`flex-1 p-6 rounded-2xl border transition-all flex items-center justify-center gap-4 ${
-                    activeCategory === 'গ্লোবাল ড্রপশিপিং'
-                      ? 'bg-[#059669] border-[#171412] text-white shadow-[6px_6px_0px_#171412]'
-                      : 'bg-white border-[#171412]/10 text-[#171412] hover:border-[#059669]'
-                  }`}
-                >
-                  <div className={`p-3 rounded-xl ${activeCategory === 'গ্লোবাল ড্রপশিপিং' ? 'bg-white/20' : 'bg-[#f0fdf4]'}`}>
-                    <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 019-9"></path></svg>
-                  </div>
-                  <div className="text-left">
-                    <p className="font-black text-lg">Global Dropshipping</p>
-                    <p className="text-[10px] font-bold opacity-70 uppercase tracking-widest">(গ্লোবাল ড্রপশিপিং)</p>
-                  </div>
-                </button>
+                {ALLOWED_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat}
+                    onClick={() => setActiveCategory(cat)}
+                    className={`flex-1 p-6 rounded-2xl border transition-all flex items-center justify-center gap-4 ${
+                      activeCategory === cat
+                        ? 'bg-[#059669] border-[#171412] text-white shadow-[6px_6px_0px_#171412]'
+                        : 'bg-white border-[#171412]/10 text-[#171412] hover:border-[#059669]'
+                    }`}
+                  >
+                    <div className={`p-3 rounded-xl ${activeCategory === cat ? 'bg-white/20' : 'bg-[#f0fdf4]'}`}>
+                      <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 11-4 0 2 2 0 014 0z"></path></svg>
+                    </div>
+                    <div className="text-left">
+                      <p className="font-black text-lg">{cat}</p>
+                    </div>
+                  </button>
+                ))}
               </div>
 
               {/* Course Grid Header */}
               <div className="flex items-center justify-between border-b-2 border-[#059669]/10 pb-4">
                 <div className="flex items-center gap-3 text-[#059669]">
                   <svg className="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 11-4 0 2 2 0 014 0z"></path></svg>
-                  <h2 className="text-2xl font-black">{activeCategory} Courses</h2>
+                  <h2 className="text-2xl font-black">{activeCategory}</h2>
                 </div>
                 <span className="px-4 py-1 bg-[#f0fdf4] text-[#059669] font-bold text-sm rounded-full border border-[#059669]/20">
-                  Total Courses: {filteredCourses.length}
+                  মোট কোর্স: {filteredCourses.length}
                 </span>
               </div>
 
               {loadingCourses ? (
                 <div className="py-20 text-center font-bold text-[#059669]">লোড হচ্ছে...</div>
+              ) : filteredCourses.length === 0 ? (
+                <div className="py-16 px-6 text-center bg-white rounded-3xl border border-[#171412]/10 max-w-xl mx-auto shadow-sm">
+                  <div className="w-16 h-16 bg-[#f0fdf4] text-[#059669] rounded-2xl flex items-center justify-center mx-auto mb-4 border border-[#059669]/20">
+                    <svg className="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
+                    </svg>
+                  </div>
+                  <h3 className="text-lg font-bold text-[#171412] mb-1">
+                    "{activeCategory}" ক্যাটাগরিতে এখনো কোনো কোর্স নেই
+                  </h3>
+                  <p className="text-sm text-[#171412]/60">
+                    অ্যাডমিন প্যানেল থেকে নতুন কোর্স যোগ করা হলে সরাসরি এখানে দেখতে পাবেন।
+                  </p>
+                </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
                   {filteredCourses.map((c) => (
@@ -481,15 +563,80 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({ setAnim, set
                   </div>
                 </div>
 
-                <div className="pt-6">
+                <div className="space-y-6">
+                  <h4 className="text-sm font-black uppercase tracking-wider text-[#171412]/40 border-b border-[#171412]/5 pb-2">অ্যাকাউন্ট পাসওয়ার্ড (ভবিষ্যতে লগইনের জন্য)</h4>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <div className="space-y-2">
+                      <label className="text-xs font-bold text-[#171412]">পাসওয়ার্ড * (কমপক্ষে ৬ অক্ষর)</label>
+                      <div className="relative">
+                        <input
+                          required
+                          minLength={6}
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          type={showPassword ? 'text' : 'password'}
+                          placeholder="নতুন পাসওয়ার্ড দিন"
+                          autoComplete="new-password"
+                          className="w-full px-4 py-3 pr-11 rounded-xl border border-[#171412]/10 focus:border-[#059669] outline-none transition-all"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((prev) => !prev)}
+                          aria-label={showPassword ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-[#171412]/45 hover:text-[#171412] cursor-pointer"
+                        >
+                          {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <label className="text-xs font-bold text-[#171412]">কনফার্ম পাসওয়ার্ড *</label>
+                      <div className="relative">
+                        <input
+                          required
+                          minLength={6}
+                          value={confirmPassword}
+                          onChange={(e) => setConfirmPassword(e.target.value)}
+                          type={showConfirmPassword ? 'text' : 'password'}
+                          placeholder="পাসওয়ার্ড পুনরায় লিখুন"
+                          autoComplete="new-password"
+                          className="w-full px-4 py-3 pr-11 rounded-xl border border-[#171412]/10 focus:border-[#059669] outline-none transition-all"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowConfirmPassword((prev) => !prev)}
+                          aria-label={showConfirmPassword ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-[#171412]/45 hover:text-[#171412] cursor-pointer"
+                        >
+                          {showConfirmPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="pt-4 space-y-4">
                   <button 
                     type="submit" 
                     disabled={isSendingOtp}
-                    className="w-full py-4 bg-[#059669] hover:bg-[#047857] disabled:opacity-50 text-white font-black text-lg rounded-2xl border border-[#171412] shadow-[6px_6px_0px_#171412] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all flex items-center justify-center gap-3"
+                    className="w-full py-4 bg-[#059669] hover:bg-[#047857] disabled:opacity-50 text-white font-black text-lg rounded-2xl border border-[#171412] shadow-[6px_6px_0px_#171412] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all flex items-center justify-center gap-3 cursor-pointer"
                   >
                     {isSendingOtp ? 'কোড পাঠানো হচ্ছে...' : 'ভেরিফিকেশন কোড পাঠান →'}
                   </button>
-                  <p className="text-center text-[10px] text-[#171412]/50 mt-4 font-medium italic">আপনার ইমেইলে একটি ৬-ডিজিটের গোপন কোড পাঠানো হবে।</p>
+                  <p className="text-center text-[11px] text-[#171412]/55 font-medium">
+                    আপনার ইমেইলে একটি ৬-ডিজিটের ভেরিফিকেশন কোড পাঠানো হবে। পরবর্তীতে এই ইমেইল ও পাসওয়ার্ড দিয়ে লগইন করতে পারবেন।
+                  </p>
+                  <div className="text-center pt-2 border-t border-[#171412]/10">
+                    <span className="text-xs text-[#171412]/65 font-medium">ইতিমধ্যে অ্যাকাউন্ট আছে? </span>
+                    <button
+                      type="button"
+                      onClick={() => navigate('/login')}
+                      className="text-xs font-extrabold text-[#059669] hover:underline cursor-pointer"
+                    >
+                      ইমেইল ও পাসওয়ার্ড দিয়ে লগইন করুন
+                    </button>
+                  </div>
                 </div>
               </form>
             </motion.div>
@@ -512,6 +659,11 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({ setAnim, set
               </div>
 
               <form onSubmit={handleVerifyOtp} className="space-y-6">
+                {otpStatusMsg && (
+                  <div className="p-3 bg-[#f0fdf4] border border-[#059669]/30 rounded-xl text-[#059669] text-xs font-bold">
+                    {otpStatusMsg}
+                  </div>
+                )}
                 <OtpInput value={otpToken} onChange={setOtpToken} disabled={isVerifying} error={otpError} />
                 
                 <div className="space-y-3 pt-2">
@@ -670,9 +822,9 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({ setAnim, set
                     <div className="p-4 bg-[#fbf9ef] rounded-xl border border-dashed border-[#171412]/20 flex items-center justify-between gap-4">
                       <div className="min-w-0 text-left">
                         <span className="text-[10px] font-bold text-[#171412]/50 uppercase">{paymentMethod} Send Money নম্বর:</span>
-                        <p className="font-mono font-black text-[#171412] truncate">{PAYMENT_NUMBERS[paymentMethod]}</p>
+                        <p className="font-mono font-black text-[#171412] truncate">{paymentNumbers[paymentMethod]}</p>
                       </div>
-                      <button type="button" onClick={() => { navigator.clipboard.writeText(PAYMENT_NUMBERS[paymentMethod]); setCopiedNumber(true); setTimeout(() => setCopiedNumber(false), 2000); }} className="shrink-0 px-3 py-1.5 bg-white border border-[#171412] rounded-lg text-[10px] font-bold hover:bg-[#171412] hover:text-white transition-all">
+                      <button type="button" onClick={() => { navigator.clipboard.writeText(paymentNumbers[paymentMethod]); setCopiedNumber(true); setTimeout(() => setCopiedNumber(false), 2000); }} className="shrink-0 px-3 py-1.5 bg-white border border-[#171412] rounded-lg text-[10px] font-bold hover:bg-[#171412] hover:text-white transition-all">
                         {copiedNumber ? 'কপি হয়েছে!' : 'কপি করুন'}
                       </button>
                     </div>
@@ -761,18 +913,26 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({ setAnim, set
                 </div>
               </div>
 
-              <div className="pt-6 space-y-4">
+              <div className="pt-6 space-y-3">
+                <button 
+                  type="button"
+                  onClick={() => navigate('/my-courses')}
+                  className="w-full py-4 bg-[#059669] hover:bg-[#047857] text-white font-black text-base rounded-2xl transition-all border border-[#171412] shadow-[6px_6px_0px_#171412] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none cursor-pointer"
+                >
+                  আমার কোর্স দেখুন →
+                </button>
                 <a 
                   href={`https://wa.me/8801886234567?text=${encodeURIComponent(`আসসালামু আলাইকুম, আমি ${submittedData.studentName}। "${submittedData.courseTitle}" কোর্সে রেজিস্ট্রেশন করেছি। ট্র্যাকিং আইডি: ${submittedData.id}`)}`}
                   target="_blank"
                   rel="noreferrer"
-                  className="w-full py-4 bg-[#25D366] hover:bg-[#1ebc59] text-white font-black text-lg rounded-2xl shadow-lg flex items-center justify-center gap-3 transition-all transform hover:scale-[1.02]"
+                  className="w-full py-4 bg-[#25D366] hover:bg-[#1ebc59] text-white font-black text-base rounded-2xl shadow-lg flex items-center justify-center gap-3 transition-all"
                 >
                   <span>হোয়াটসঅ্যাপে নিশ্চিত করুন</span>
                 </a>
                 <button 
+                  type="button"
                   onClick={() => navigate('/profile')}
-                  className="w-full py-4 bg-[#171412] text-white font-black text-sm rounded-2xl hover:bg-[#059669] transition-all border border-[#171412] shadow-[6px_6px_0px_#171412] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none"
+                  className="w-full py-3.5 bg-[#fbf9ef] text-[#171412] font-bold text-sm rounded-2xl hover:bg-[#f2f0e7] transition-all border border-[#171412]/20 cursor-pointer"
                 >
                   প্রোফাইল দেখুন
                 </button>

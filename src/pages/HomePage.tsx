@@ -3,21 +3,24 @@ import { useNavigate } from 'react-router-dom';
 import { useLanguage } from '../context/LanguageContext';
 import { getCurrentUserSession, UserSession } from '../services/auth';
 import { fetchCoursesList } from '../services/courses';
-import { CourseItem } from '../config/courses';
+import { CourseItem, ALLOWED_CATEGORIES } from '../config/courses';
 import { fetchStudentEnrollments } from '../services/enrollments';
-import Hero from '../components/Hero';
-import HomeSections from '../components/HomeSections';
+import { fetchSiteSectionContent } from '../services/admin';
+import Hero, { HeroContent } from '../components/Hero';
+import HomeSections, { HomeSectionsContent } from '../components/HomeSections';
 import type { AnimKind } from '../components/EduAnimation';
 import { LayoutGrid, PlayCircle, Clock, CheckCircle, Bell, Search, Star } from 'lucide-react';
 
 export interface HomePageProps {
   setAnim: React.Dispatch<React.SetStateAction<null | AnimKind>>;
   onRegisterClick?: (category?: string) => void;
+  forceLanding?: boolean;
 }
 
 export const HomePage: React.FC<HomePageProps> = ({
   setAnim,
   onRegisterClick,
+  forceLanding = false,
 }) => {
   const { lang, t } = useLanguage();
   const navigate = useNavigate();
@@ -25,18 +28,24 @@ export const HomePage: React.FC<HomePageProps> = ({
   const [courses, setCourses] = useState<CourseItem[]>([]);
   const [stats, setStats] = useState({ total: 0, applied: 0, ongoing: 0, completed: 0 });
   const [activeCategory, setActiveCategory] = useState<string>('all');
+  const [heroContent, setHeroContent] = useState<HeroContent | undefined>();
+  const [homeContent, setHomeContent] = useState<HomeSectionsContent | undefined>();
 
   useEffect(() => {
     let mounted = true;
     const loadData = async () => {
-      const [courseList, enrollments] = await Promise.all([
+      const [courseList, enrollments, hero, home] = await Promise.all([
         fetchCoursesList(),
-        session ? fetchStudentEnrollments() : Promise.resolve([])
+        session ? fetchStudentEnrollments() : Promise.resolve([]),
+        fetchSiteSectionContent<HeroContent | null>(`hero_content_${lang}`, null),
+        fetchSiteSectionContent<HomeSectionsContent | null>(`home_content_${lang}`, null)
       ]);
       
       if (!mounted) return;
       
       setCourses(courseList.filter(c => c.isVisible));
+      if (hero) setHeroContent(hero);
+      if (home) setHomeContent(home);
 
       if (session && enrollments) {
         const userEnrollments = enrollments.filter(e => e.studentEmail === session.email);
@@ -50,7 +59,7 @@ export const HomePage: React.FC<HomePageProps> = ({
     };
     loadData();
     return () => { mounted = false; };
-  }, [session?.email]);
+  }, [session?.email, lang]);
 
   const filteredCourses = React.useMemo(() => {
     return courses.filter(c => {
@@ -69,7 +78,7 @@ export const HomePage: React.FC<HomePageProps> = ({
     }
   };
 
-  if (session) {
+  if (session && !forceLanding) {
     return (
       <main id="main-content" className="min-h-screen bg-gray-50 pb-20 sm:pb-8 sm:pl-64">
         {/* Dashboard Header */}
@@ -124,17 +133,27 @@ export const HomePage: React.FC<HomePageProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
             <h3 className="text-lg font-bold text-gray-900">{t('সকল কোর্স সমূহ', 'All Courses')}</h3>
             <div className="flex items-center gap-2 overflow-x-auto pb-2 sm:pb-0 scrollbar-hide">
-              {['all', 'ড্রপশিপিং অ্যান্ড রিসেলিং', 'গ্লোবাল ড্রপশিপিং'].map((cat) => (
+              <button
+                onClick={() => setActiveCategory('all')}
+                className={`px-4 py-2 rounded-full text-xs font-bold whitespace-nowrap transition-all ${
+                  activeCategory === 'all'
+                    ? 'bg-[#059669] text-white shadow-md'
+                    : 'bg-white text-gray-500 border border-gray-100 hover:bg-gray-50'
+                }`}
+              >
+                {t('সব', 'All')}
+              </button>
+              {ALLOWED_CATEGORIES.map((cat) => (
                 <button
                   key={cat}
                   onClick={() => setActiveCategory(cat)}
                   className={`px-4 py-2 rounded-full text-xs font-bold whitespace-nowrap transition-all ${
-                    (cat === 'all' && (activeCategory === 'all' || !activeCategory)) || activeCategory === cat
+                    activeCategory === cat
                       ? 'bg-[#059669] text-white shadow-md'
                       : 'bg-white text-gray-500 border border-gray-100 hover:bg-gray-50'
                   }`}
                 >
-                  {cat === 'all' ? t('সব', 'All') : cat}
+                  {cat}
                 </button>
               ))}
             </div>
@@ -148,7 +167,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               >
                 <div className="w-16 h-16 shrink-0 rounded-xl overflow-hidden bg-gray-100">
                   <img 
-                    src={course.thumbnailUrl || '/images/course_placeholder.jpg'} 
+                    src={course.thumbnailUrl || '/images/course_dropshipping_basic_1791567728755.jpg'} 
                     alt={course.title}
                     loading="lazy"
                     className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
@@ -183,15 +202,23 @@ export const HomePage: React.FC<HomePageProps> = ({
               </div>
             ))}
 
-            {courses.length === 0 && (
-              <div className="py-20 text-center">
+            {courses.length === 0 ? (
+              <div className="py-20 text-center bg-white rounded-2xl border border-gray-100 p-8 shadow-sm">
                 <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-4">
-                  <Search size={24} className="text-gray-300" />
+                  <Search size={24} className="text-gray-400" />
                 </div>
-                <p className="text-gray-500 font-bold">বর্তমানে কোনো কোর্স নেই</p>
-                <p className="text-xs text-gray-400">অনুগ্রহ করে পরে আবার চেষ্টা করুন</p>
+                <p className="text-gray-700 font-bold text-base">বর্তমানে কোনো কোর্স আপলোড করা হয়নি</p>
+                <p className="text-xs text-gray-400 mt-1">অ্যাডমিন প্যানেল থেকে নতুন কোর্স যোগ করা হলে সরাসরি এখানে দেখতে পাবেন।</p>
               </div>
-            )}
+            ) : filteredCourses.length === 0 ? (
+              <div className="py-16 text-center bg-white rounded-2xl border border-gray-100 p-8 shadow-sm">
+                <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-4">
+                  <Search size={24} className="text-gray-400" />
+                </div>
+                <p className="text-gray-700 font-bold text-base">"{activeCategory}" ক্যাটাগরিতে কোনো কোর্স পাওয়া যায়নি</p>
+                <p className="text-xs text-gray-400 mt-1">অন্য ক্যাটাগরি দেখতে পারেন অথবা পরে আবার চেষ্টা করুন।</p>
+              </div>
+            ) : null}
           </div>
         </div>
       </main>
@@ -204,8 +231,9 @@ export const HomePage: React.FC<HomePageProps> = ({
         lang={lang}
         onRegister={triggerRegister}
         onScrollToSteps={() => document.getElementById('path')?.scrollIntoView({ behavior: 'smooth' })}
+        content={heroContent}
       />
-      <HomeSections lang={lang} onRegister={triggerRegister} />
+      <HomeSections lang={lang} onRegister={triggerRegister} content={homeContent} />
     </main>
   );
 };

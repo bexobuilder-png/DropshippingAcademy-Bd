@@ -2,13 +2,18 @@ import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import {
   DEFAULT_COURSES,
   DEFAULT_PROMO_CODES,
-  CourseItem,
-  PromoCodeItem,
+  type CourseItem,
+  type PromoCodeItem,
 } from '../config/courses';
+
+export type { CourseItem, PromoCodeItem };
+
 import { fetchSiteSectionContent, saveSiteSectionContent } from './admin';
 
 const COURSES_STORAGE_KEY = 'da_courses_custom_v2';
+const COURSES_CLEARED_KEY = 'da_courses_cleared_v2';
 const PROMO_CODES_STORAGE_KEY = 'da_promo_codes_custom_v2';
+const DEFAULT_FALLBACK_THUMBNAIL = '/images/course_dropshipping_basic_1791567728755.jpg';
 
 export interface CourseDbRow {
   id: string;
@@ -55,7 +60,7 @@ function mapDbRowToCourse(row: CourseDbRow): CourseItem {
     isRunning: Boolean(row.is_running),
     isVisible: row.is_visible !== false,
     sortOrder: typeof row.sort_order === 'number' ? row.sort_order : 0,
-    thumbnailUrl: row.thumbnail_url || '/images/course_placeholder.jpg',
+    thumbnailUrl: row.thumbnail_url || DEFAULT_FALLBACK_THUMBNAIL,
     enrollmentType: (row.enrollment_type as 'payment' | 'promo_only' | 'both') || 'payment',
     requiredPromoCode: row.required_promo_code || undefined,
   };
@@ -85,12 +90,34 @@ function mapCourseToDbRow(course: CourseItem, index: number): CourseDbRow {
   };
 }
 
-/**
- * Fetches courses from the shared Supabase 'courses' table with no-cache guarantees.
- * Falls back to localStorage when offline or unconfigured. No demo data fallback.
- */
+function readLocalCourses(): CourseItem[] | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    if (localStorage.getItem(COURSES_CLEARED_KEY) === 'true') return [];
+    const raw = localStorage.getItem(COURSES_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as CourseItem[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalCourses(courses: CourseItem[]): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(COURSES_STORAGE_KEY, JSON.stringify(courses));
+    if (courses.length === 0) {
+      localStorage.setItem(COURSES_CLEARED_KEY, 'true');
+    } else {
+      localStorage.removeItem(COURSES_CLEARED_KEY);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export async function fetchCoursesList(): Promise<CourseItem[]> {
-  // 1. Try fetching directly from the shared Supabase database table
   if (isSupabaseConfigured) {
     try {
       const { data, error } = await supabase
@@ -100,78 +127,57 @@ export async function fetchCoursesList(): Promise<CourseItem[]> {
 
       if (!error && Array.isArray(data) && data.length > 0) {
         const mapped = (data as CourseDbRow[]).map(mapDbRowToCourse);
-        // Cache to localStorage for offline access
-        try {
-          localStorage.setItem(COURSES_STORAGE_KEY, JSON.stringify(mapped));
-        } catch {
-          // Ignore
-        }
+        writeLocalCourses(mapped);
         return mapped;
       }
     } catch {
-      // Fall through to cache
+      // Fall through to local cache / default demo courses
     }
   }
 
-  // 2. Try fetching from site_content table
-  try {
-    const data = await fetchSiteSectionContent<CourseItem[]>('courses_list', []);
-    if (Array.isArray(data) && data.length > 0) {
-      return data;
+  const localCourses = readLocalCourses();
+  if (localCourses !== null) {
+    if (localCourses.length > 0) return localCourses;
+    if (typeof localStorage !== 'undefined' && localStorage.getItem(COURSES_CLEARED_KEY) === 'true') {
+      return [];
     }
-  } catch {
-    // Ignore
   }
 
-  // 3. Fallback to local storage
-  try {
-    const raw = localStorage.getItem(COURSES_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed;
-      }
-    }
-  } catch {
-    // Ignore
-  }
-
-  return [];
+  writeLocalCourses(DEFAULT_COURSES);
+  return DEFAULT_COURSES;
 }
 
-/**
- * Saves courses to the shared Supabase database table and broadcasts updates to all clients.
- */
 export async function saveCoursesList(
   courses: CourseItem[]
 ): Promise<{ success: boolean; error?: string }> {
-  // Update local cache immediately
-  try {
-    localStorage.setItem(COURSES_STORAGE_KEY, JSON.stringify(courses));
+  writeLocalCourses(courses);
+
+  if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('site-courses-updated'));
-  } catch {
-    // Ignore
   }
 
-  // 1. Upsert into shared Supabase 'courses' table
-  if (isSupabaseConfigured) {
-    try {
-      const rows = courses.map((c, i) => mapCourseToDbRow(c, i));
+  if (!isSupabaseConfigured) {
+    return { success: true };
+  }
+
+  try {
+    const rows = courses.map((c, i) => mapCourseToDbRow(c, i));
+    if (rows.length > 0) {
       const { error } = await supabase.from('courses').upsert(rows, { onConflict: 'id' });
 
       if (error) {
-        // Also save to site_content as redundant backup
-        await saveSiteSectionContent<CourseItem[]>('courses_list', courses);
-        return { success: false, error: error.message };
+        // Fallback for older schemas missing optional columns (thumbnail_url, enrollment_type, required_promo_code)
+        const coreRows = rows.map(({ thumbnail_url, enrollment_type, required_promo_code, ...rest }) => rest);
+        const retry = await supabase.from('courses').upsert(coreRows, { onConflict: 'id' });
+        if (retry.error) {
+          return { success: false, error: retry.error.message };
+        }
       }
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'Failed to sync with Supabase' };
     }
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to sync with Supabase' };
   }
-
-  // Backup sync to site_content
-  await saveSiteSectionContent<CourseItem[]>('courses_list', courses);
-  return { success: true };
 }
 
 /**
@@ -218,11 +224,10 @@ export async function deleteCourse(
   try {
     const current = await fetchCoursesList();
     const updated = current.filter((c) => c.id !== courseId);
-    try {
-      localStorage.setItem(COURSES_STORAGE_KEY, JSON.stringify(updated));
+    writeLocalCourses(updated);
+
+    if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('site-courses-updated'));
-    } catch {
-      // Ignore
     }
 
     if (isSupabaseConfigured) {
@@ -236,105 +241,80 @@ export async function deleteCourse(
 }
 
 export async function restoreDefaultCourses(): Promise<CourseItem[]> {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(COURSES_CLEARED_KEY);
+    }
+  } catch {
+    // Ignore
+  }
   await saveCoursesList(DEFAULT_COURSES);
   return DEFAULT_COURSES;
 }
 
 export async function fetchPromoCodesList(): Promise<PromoCodeItem[]> {
-  // 1. Try Supabase if configured
-  if (isSupabaseConfigured) {
-    try {
-      const { data, error } = await supabase
-        .from('promo_codes')
-        .select('*')
-        .order('created_at', { ascending: false });
-
-      if (!error && Array.isArray(data) && data.length > 0) {
-        const mapped: PromoCodeItem[] = data.map((d) => ({
-          id: d.id,
-          code: d.code,
-          discountType: 'percentage',
-          percentage: d.percentage,
-          maxPercentage: d.max_percentage || 50,
-          usageLimit: d.usage_limit || 100,
-          usedCount: d.used_count || 0,
-          expiresAt: d.expires_at || undefined,
-          isActive: d.is_active !== false,
-          description: d.description || '',
-          applicableCourseId: d.applicable_course_id || undefined,
-        }));
-        try {
-          localStorage.setItem(PROMO_CODES_STORAGE_KEY, JSON.stringify(mapped));
-        } catch {
-          // Ignore
-        }
-        return mapped;
-      }
-    } catch {
-      // Fall through to site content / local
-    }
+  if (!isSupabaseConfigured) {
+    return [];
   }
 
   try {
-    const data = await fetchSiteSectionContent<PromoCodeItem[]>(
-      'promo_codes_list',
-      []
-    );
-    if (Array.isArray(data) && data.length > 0) {
-      return data;
-    }
-  } catch {
-    // Fallback
-  }
+    const { data, error } = await supabase
+      .from('promo_codes')
+      .select('*')
+      .order('created_at', { ascending: false });
 
-  try {
-    const raw = localStorage.getItem(PROMO_CODES_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed;
-      }
+    if (!error && Array.isArray(data)) {
+      return data.map((d) => ({
+        id: d.id,
+        code: d.code,
+        discountType: 'percentage',
+        percentage: d.percentage,
+        maxPercentage: d.max_percentage || 50,
+        usageLimit: d.usage_limit || 100,
+        usedCount: d.used_count || 0,
+        expiresAt: d.expires_at || undefined,
+        isActive: d.is_active !== false,
+        description: d.description || '',
+        applicableCourseId: d.applicable_course_id || undefined,
+      }));
     }
+    return [];
   } catch {
-    // Ignore
+    return [];
   }
-
-  return [];
 }
 
 export async function savePromoCodesList(
   promoCodes: PromoCodeItem[]
 ): Promise<{ success: boolean; error?: string }> {
+  if (!isSupabaseConfigured) {
+    return { success: false, error: 'Database service is not configured.' };
+  }
+
   try {
-    localStorage.setItem(PROMO_CODES_STORAGE_KEY, JSON.stringify(promoCodes));
-    window.dispatchEvent(new Event('site-promocodes-updated'));
-  } catch {
-    // Ignore
-  }
+    const rows = promoCodes.map((p) => ({
+      id: p.id.startsWith('promo-') ? undefined : p.id,
+      code: p.code.trim().toUpperCase(),
+      applicable_course_id: p.applicableCourseId || null,
+      percentage: Math.min(50, Math.max(1, p.percentage || p.discountValue || 10)),
+      max_percentage: 50,
+      usage_limit: p.usageLimit || 100,
+      used_count: p.usedCount || 0,
+      expires_at: p.expiresAt || null,
+      is_active: p.isActive !== false,
+      description: p.description || '',
+      updated_at: new Date().toISOString(),
+    }));
 
-  if (isSupabaseConfigured) {
-    try {
-      const rows = promoCodes.map((p) => ({
-        id: p.id.startsWith('promo-') ? undefined : p.id,
-        code: p.code.trim().toUpperCase(),
-        applicable_course_id: p.applicableCourseId || null,
-        percentage: Math.min(50, Math.max(1, p.percentage || p.discountValue || 10)),
-        max_percentage: 50,
-        usage_limit: p.usageLimit || 100,
-        used_count: p.usedCount || 0,
-        expires_at: p.expiresAt || null,
-        is_active: p.isActive !== false,
-        description: p.description || '',
-        updated_at: new Date().toISOString(),
-      }));
-
-      await supabase.from('promo_codes').upsert(rows, { onConflict: 'code' });
-    } catch {
-      // Ignore
+    const { error } = await supabase.from('promo_codes').upsert(rows, { onConflict: 'code' });
+    if (error) {
+      return { success: false, error: error.message };
     }
+    window.dispatchEvent(new Event('site-promocodes-updated'));
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to save promo codes.' };
   }
-
-  return await saveSiteSectionContent<PromoCodeItem[]>('promo_codes_list', promoCodes);
 }
 
 export async function restoreDefaultPromoCodes(): Promise<PromoCodeItem[]> {

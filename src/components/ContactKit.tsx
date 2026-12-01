@@ -598,7 +598,7 @@ export const AdminContactForm: React.FC = () => {
                 <input
                   type="text"
                   required
-                  placeholder="rohit007jsr@gmail.com / +8801800000000 / https://..."
+                  placeholder={t('যেমন: email@example.com / +8801234567890 / https://...', 'e.g. email@example.com / +8801234567890 / https://...')}
                   value={newValue}
                   onChange={(e) => setNewValue(e.target.value)}
                   className="w-full h-11 px-3.5 rounded-[10px] bg-[#fff] border border-[#171412]/30 text-[14px]"

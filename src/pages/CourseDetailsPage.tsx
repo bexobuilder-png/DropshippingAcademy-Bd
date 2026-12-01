@@ -5,7 +5,7 @@ import { useLanguage } from '../context/LanguageContext';
 import { fetchCoursesList } from '../services/courses';
 import { CourseItem } from '../config/courses';
 import { Clock, Star, CheckCircle2, ArrowLeft, PlayCircle, ShieldCheck } from 'lucide-react';
-import { getCurrentUserSession } from '../services/auth';
+import { getCurrentUserSession, subscribeToAuthSession } from '../services/auth';
 import { CourseEnrollmentModal } from '../components/CourseEnrollmentModal';
 
 export const CourseDetailsPage: React.FC = () => {
@@ -18,6 +18,7 @@ export const CourseDetailsPage: React.FC = () => {
   const [userSession, setUserSession] = useState(getCurrentUserSession());
 
   useEffect(() => {
+    const unsub = subscribeToAuthSession(setUserSession);
     const loadData = async () => {
       const list = await fetchCoursesList();
       const found = list.find(c => c.id === id);
@@ -25,6 +26,7 @@ export const CourseDetailsPage: React.FC = () => {
       setLoading(false);
     };
     loadData();
+    return unsub;
   }, [id]);
 
   const handleApplyClick = () => {
@@ -63,7 +65,7 @@ export const CourseDetailsPage: React.FC = () => {
         {/* Course Banner */}
         <div className="relative rounded-[32px] overflow-hidden aspect-video mb-8 shadow-xl shadow-green-900/10">
           <img 
-            src={course.thumbnailUrl || '/images/course_placeholder.jpg'} 
+            src={course.thumbnailUrl || '/images/course_dropshipping_basic_1791567728755.jpg'} 
             alt={course.title} 
             className="w-full h-full object-cover"
           />
@@ -138,8 +140,7 @@ export const CourseDetailsPage: React.FC = () => {
             user={userSession}
             onClose={() => setShowEnrollModal(false)}
             onSuccess={() => {
-              // Redirect to profile or show success
-              navigate('/profile');
+              navigate('/my-courses');
             }}
           />
         )}

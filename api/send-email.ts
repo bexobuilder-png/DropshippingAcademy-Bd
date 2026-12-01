@@ -451,22 +451,11 @@ export async function handleSendEmailCore(body: SendEmailBody): Promise<{
   const hasSmtpConfig = !!(process.env.SMTP_USER || process.env.EMAIL_USER);
 
   if (!hasSmtpConfig) {
-    const actionLabel =
-      action === 'approved'
-        ? 'অনুমোদন (Approved)'
-        : action === 'rejected'
-        ? 'প্রত্যাখ্যান (Rejected)'
-        : 'ওয়েটলিস্ট নিশ্চিতকরণ (Waitlist Confirmed)';
-
-    console.log(`[Nodemailer Simulation] ${actionLabel} email generated in Bangla for ${email} (${firstName} ${lastName || ''})`);
     return {
-      statusCode: 200,
+      statusCode: 500,
       data: {
-        success: true,
-        simulated: true,
-        action,
-        recipient: email,
-        message: `[সিমুলেশন] ${actionLabel} ইমেইল সফলভাবে তৈরি ও সিমুলেট করা হয়েছে (বাংলা ভাষায়)। SMTP ক্রেডেনশিয়াল যোগ করলে সরাসরি ইনবক্সে পৌঁছাবে।`,
+        success: false,
+        error: 'SMTP is not configured. Email sending is unavailable.',
       },
     };
   }

@@ -1,5 +1,12 @@
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
-import { LOCAL_WAITLIST_ENTRIES_KEY, WaitlistDbRow } from './waitlist';
+import {
+  LOCAL_WAITLIST_ENTRIES_KEY,
+  WaitlistDbRow,
+  normalizeOtpDigits,
+  translateSupabaseAuthError,
+  verifySupabaseEmailOtp,
+} from './waitlist';
+import { readLocalEnrollments } from './enrollments';
 
 export const USER_SESSION_KEY = 'da_user_session_v2';
 export const AUTH_SESSION_EVENT = 'da-auth-session-updated';
@@ -159,32 +166,8 @@ export async function refreshUserStatus(): Promise<UserSession | null> {
     }
   }
 
-  // 2. Fallback to Local Waitlist entries
-  try {
-    const raw = localStorage.getItem(LOCAL_WAITLIST_ENTRIES_KEY);
-    if (raw) {
-      const list = JSON.parse(raw) as WaitlistDbRow[];
-      const normEmail = normalizeEmail(current.email);
-      const normPhone = normalizeBdPhone(current.phone);
-      const match = list.find(
-        (r) =>
-          normalizeEmail(r.email) === normEmail ||
-          normalizeBdPhone(r.phone) === normPhone
-      );
-      if (match) {
-        const updated: UserSession = {
-          ...current,
-          firstName: match.first_name,
-          lastName: match.last_name,
-          status: match.status,
-          registeredAt: match.created_at || current.registeredAt,
-        };
-        setCurrentUserSession(updated);
-        return updated;
-      }
-    }
-  } catch {
-    // Ignore
+  if (!isSupabaseConfigured) {
+    return current;
   }
 
   return current;
@@ -223,6 +206,81 @@ export function subscribeToAuthSession(
  * - If not found, shows "No registration record found for this phone number or email, please register first."
  * - Rate limiting: max 5 requests per hour. OTP expires in 10 minutes.
  */
+async function lookupProfileInEnrollments(
+  normalizedId: string,
+  isEmail: boolean
+): Promise<{
+  id: string;
+  email: string;
+  first_name: string;
+  last_name: string;
+  phone: string;
+  whatsapp?: string;
+  district?: string;
+  status: 'pending' | 'approved' | 'rejected' | 'contacted';
+  created_at: string;
+} | null> {
+  // 1. Check Supabase course_enrollments if configured
+  if (isSupabaseConfigured) {
+    try {
+      const { data } = await supabase
+        .from('course_enrollments')
+        .select('id, student_name, student_email, student_phone, district, status, created_at')
+        .order('created_at', { ascending: false })
+        .limit(200);
+
+      if (Array.isArray(data)) {
+        const match = data.find((row: any) => {
+          if (isEmail) {
+            return normalizeEmail(row.student_email || '') === normalizedId;
+          }
+          return normalizeBdPhone(row.student_phone || '') === normalizedId;
+        });
+        if (match && match.student_email) {
+          const parts = String(match.student_name || 'Student').trim().split(/\s+/);
+          return {
+            id: match.id,
+            email: normalizeEmail(match.student_email),
+            first_name: parts[0] || 'Student',
+            last_name: parts.slice(1).join(' '),
+            phone: match.student_phone || '',
+            district: match.district || undefined,
+            status: (match.status as any) || 'pending',
+            created_at: match.created_at || new Date().toISOString(),
+          };
+        }
+      }
+    } catch {
+      // Ignore if course_enrollments table does not exist yet
+    }
+  }
+
+  // 2. Check local enrollments fallback
+  const localEnrollments = readLocalEnrollments();
+  const localMatch = localEnrollments.find((e) => {
+    if (isEmail) {
+      return normalizeEmail(e.studentEmail || '') === normalizedId;
+    }
+    return normalizeBdPhone(e.studentPhone || '') === normalizedId;
+  });
+
+  if (localMatch && localMatch.studentEmail) {
+    const parts = String(localMatch.studentName || 'Student').trim().split(/\s+/);
+    return {
+      id: localMatch.id,
+      email: normalizeEmail(localMatch.studentEmail),
+      first_name: parts[0] || 'Student',
+      last_name: parts.slice(1).join(' '),
+      phone: localMatch.studentPhone || '',
+      district: localMatch.district,
+      status: (localMatch.status as any) || 'pending',
+      created_at: localMatch.createdAt || new Date().toISOString(),
+    };
+  }
+
+  return null;
+}
+
 export async function sendQuickLoginOtp(identifier: string): Promise<{
   success: boolean;
   isRegistered: boolean;
@@ -230,7 +288,6 @@ export async function sendQuickLoginOtp(identifier: string): Promise<{
   targetEmail?: string;
   error?: string;
   code?: 'not_found' | 'no_email' | 'rate_limited' | 'invalid_input' | 'error';
-  demoOtp?: string;
 }> {
   const raw = identifier.trim();
   if (!raw) {
@@ -245,175 +302,111 @@ export async function sendQuickLoginOtp(identifier: string): Promise<{
   const isEmail = raw.includes('@');
   const normalizedId = isEmail ? normalizeEmail(raw) : normalizeBdPhone(raw);
 
-  // 1. If Supabase is configured, use the Security Definer RPC
-  if (isSupabaseConfigured) {
-    try {
-      const { data, error } = await supabase.rpc('request_quick_login_otp', {
-        p_identifier: normalizedId,
-      });
-
-      if (error) {
-        // Fallback to local check below if RPC does not exist yet
-      } else if (data) {
-        if (!data.success) {
-          if (data.code === 'not_found') {
-            return {
-              success: false,
-              isRegistered: false,
-              code: 'not_found',
-              error: 'এই ফোন নম্বর বা ইমেইলে কোনো রেজিস্ট্রেশন রেকর্ড পাওয়া যায়নি। অনুগ্রহ করে প্রথমে রেজিস্ট্রেশন করুন।',
-            };
-          }
-          if (data.code === 'no_email') {
-            return {
-              success: false,
-              isRegistered: true,
-              code: 'no_email',
-              error: 'আপনার অ্যাকাউন্টে কোনো ইমেইল যুক্ত নেই। অনুগ্রহ করে সাপোর্টে যোগাযোগ করুন।',
-            };
-          }
-          if (data.code === 'rate_limited') {
-            return {
-              success: false,
-              isRegistered: true,
-              code: 'rate_limited',
-              error: 'অনেক বেশি ভেরিফিকেশন কোডের চেষ্টা করা হয়েছে। অনুগ্রহ করে ১ ঘণ্টা অপেক্ষা করুন অথবা সাপোর্টে যোগাযোগ করুন।',
-            };
-          }
-          return {
-            success: false,
-            isRegistered: false,
-            code: 'error',
-            error: data.message || 'একটি ত্রুটি ঘটেছে। অনুগ্রহ করে আবার চেষ্টা করুন।',
-          };
-        }
-
-        // Applicant found with verified email! Send Supabase Auth email OTP
-        const userEmail = data.email;
-        const masked = data.masked_email || maskEmail(userEmail);
-
-        try {
-          const { error: otpError } = await supabase.auth.signInWithOtp({
-            email: userEmail,
-            options: { shouldCreateUser: false },
-          });
-
-          if (otpError) {
-            // If Supabase Auth SMTP is not configured or in preview, provide fallback code
-            const previewOtp = '123456';
-            sessionStorage.setItem(
-              TEMP_OTP_STORE_KEY,
-              JSON.stringify({
-                identifier: normalizedId,
-                email: userEmail,
-                maskedEmail: masked,
-                userData: data,
-                otp: previewOtp,
-                expiresAt: Date.now() + 10 * 60 * 1000, // 10 minutes expiry
-              })
-            );
-            return {
-              success: true,
-              isRegistered: true,
-              maskedEmail: masked,
-              targetEmail: userEmail,
-              demoOtp: previewOtp,
-            };
-          }
-
-          // Store temporary verification reference for OTP verification step
-          sessionStorage.setItem(
-            TEMP_OTP_STORE_KEY,
-            JSON.stringify({
-              identifier: normalizedId,
-              email: userEmail,
-              maskedEmail: masked,
-              userData: data,
-              expiresAt: Date.now() + 10 * 60 * 1000,
-            })
-          );
-
-          return {
-            success: true,
-            isRegistered: true,
-            maskedEmail: masked,
-            targetEmail: userEmail,
-          };
-        } catch {
-          // Fall through to demo storage
-        }
-      }
-    } catch {
-      // Fall through to local fallback
-    }
+  if (!isSupabaseConfigured) {
+    return {
+      success: false,
+      isRegistered: false,
+      code: 'error',
+      error: 'ডাটাবেস সার্ভিস কনফিগার করা নেই। এই মুহূর্তে লগইন OTP পাঠানো যাচ্ছে না।',
+    };
   }
 
-  // 2. Fallback to Local Storage / Preview entries
+  let matchedUserData: any = null;
+
+  // 1. Try Supabase Security Definer RPC (`request_quick_login_otp`)
   try {
-    const rawLocal = localStorage.getItem(LOCAL_WAITLIST_ENTRIES_KEY);
-    if (rawLocal) {
-      const list = JSON.parse(rawLocal) as WaitlistDbRow[];
-      const match = list.find((r) => {
-        if (isEmail) {
-          return normalizeEmail(r.email) === normalizedId;
-        }
-        return (
-          normalizeBdPhone(r.phone) === normalizedId ||
-          normalizeBdPhone(r.whatsapp) === normalizedId
-        );
-      });
+    const { data, error } = await supabase.rpc('request_quick_login_otp', {
+      p_identifier: normalizedId,
+    });
 
-      if (!match) {
-        return {
-          success: false,
-          isRegistered: false,
-          code: 'not_found',
-          error: 'এই ফোন নম্বর বা ইমেইলে কোনো রেজিস্ট্রেশন রেকর্ড পাওয়া যায়নি। অনুগ্রহ করে প্রথমে রেজিস্ট্রেশন করুন।',
-        };
-      }
-
-      if (!match.email || !match.email.trim()) {
+    if (!error && data) {
+      if (data.success && data.email) {
+        matchedUserData = data;
+      } else if (data.code === 'no_email') {
         return {
           success: false,
           isRegistered: true,
           code: 'no_email',
           error: 'আপনার অ্যাকাউন্টে কোনো ইমেইল যুক্ত নেই। অনুগ্রহ করে সাপোর্টে যোগাযোগ করুন।',
         };
+      } else if (data.code === 'rate_limited') {
+        return {
+          success: false,
+          isRegistered: true,
+          code: 'rate_limited',
+          error: 'অনেক বেশি ভেরিফিকেশন কোডের চেষ্টা করা হয়েছে। অনুগ্রহ করে ১ ঘণ্টা অপেক্ষা করুন অথবা সাপোর্টে যোগাযোগ করুন।',
+        };
       }
-
-      const masked = maskEmail(match.email);
-      const simulatedOtp = '123456';
-      sessionStorage.setItem(
-        TEMP_OTP_STORE_KEY,
-        JSON.stringify({
-          identifier: normalizedId,
-          email: match.email,
-          maskedEmail: masked,
-          userData: match,
-          otp: simulatedOtp,
-          expiresAt: Date.now() + 10 * 60 * 1000,
-        })
-      );
-
-      return {
-        success: true,
-        isRegistered: true,
-        maskedEmail: masked,
-        targetEmail: match.email,
-        demoOtp: simulatedOtp,
-      };
     }
   } catch {
-    // Ignore
+    // Fall through to enrollment lookup
   }
 
-  // No record matched anywhere
-  return {
-    success: false,
-    isRegistered: false,
-    code: 'not_found',
-    error: 'এই ফোন নম্বর বা ইমেইলে কোনো রেজিস্ট্রেশন রেকর্ড পাওয়া যায়নি। অনুগ্রহ করে প্রথমে রেজিস্ট্রেশন করুন।',
-  };
+  // 2. Fallback: Check `course_enrollments` (Waitlist RPC might not include course-only registrants)
+  if (!matchedUserData) {
+    matchedUserData = await lookupProfileInEnrollments(normalizedId, isEmail);
+  }
+
+  // 3. If user typed an email address directly, still allow OTP login if their email exists in Supabase Auth
+  if (!matchedUserData && !isEmail) {
+    return {
+      success: false,
+      isRegistered: false,
+      code: 'not_found',
+      error: 'এই ফোন নম্বরে কোনো রেজিস্ট্রেশন রেকর্ড পাওয়া যায়নি। অনুগ্রহ করে আপনার ইমেইল দিন অথবা প্রথমে রেজিস্ট্রেশন করুন।',
+    };
+  }
+
+  const userEmail = matchedUserData?.email || (isEmail ? normalizedId : '');
+  if (!userEmail) {
+    return {
+      success: false,
+      isRegistered: false,
+      code: 'not_found',
+      error: 'এই ফোন নম্বর বা ইমেইলে কোনো রেজিস্ট্রেশন রেকর্ড পাওয়া যায়নি। অনুগ্রহ করে প্রথমে রেজিস্ট্রেশন করুন।',
+    };
+  }
+
+  const masked = matchedUserData?.masked_email || maskEmail(userEmail);
+
+  try {
+    const { error: otpError } = await supabase.auth.signInWithOtp({
+      email: userEmail,
+      options: { shouldCreateUser: true },
+    });
+
+    if (otpError) {
+      return {
+        success: false,
+        isRegistered: true,
+        error: translateSupabaseAuthError(otpError.message),
+      };
+    }
+
+    sessionStorage.setItem(
+      TEMP_OTP_STORE_KEY,
+      JSON.stringify({
+        identifier: normalizedId,
+        email: userEmail,
+        maskedEmail: masked,
+        userData: matchedUserData || { email: userEmail, first_name: 'Student', last_name: '', status: 'pending' },
+        expiresAt: Date.now() + 10 * 60 * 1000,
+      })
+    );
+
+    return {
+      success: true,
+      isRegistered: true,
+      maskedEmail: masked,
+      targetEmail: userEmail,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      isRegistered: true,
+      error: translateSupabaseAuthError(err?.message || 'Failed to fetch'),
+    };
+  }
 }
 
 /**
@@ -421,9 +414,10 @@ export async function sendQuickLoginOtp(identifier: string): Promise<{
  */
 export async function verifyQuickLoginOtp(
   identifier: string,
-  token: string
+  token: string,
+  explicitEmail?: string
 ): Promise<{ success: boolean; session?: UserSession; error?: string }> {
-  const cleanToken = token.trim();
+  const cleanToken = normalizeOtpDigits(token);
   if (cleanToken.length !== 6) {
     return { success: false, error: 'অনুগ্রহ করে সঠিক ৬-ডিজিটের ভেরিফিকেশন কোড লিখুন।' };
   }
@@ -453,52 +447,43 @@ export async function verifyQuickLoginOtp(
     };
   }
 
-  let verified = false;
-  const targetEmail = tempState?.email || (identifier.includes('@') ? normalizeEmail(identifier) : '');
+  let targetEmail =
+    (explicitEmail ? normalizeEmail(explicitEmail) : '') ||
+    tempState?.email ||
+    (identifier.includes('@') ? normalizeEmail(identifier) : '');
 
-  // 1. Try Supabase Auth email OTP verification if configured
-  if (isSupabaseConfigured && targetEmail) {
-    try {
-      const { data, error } = await supabase.auth.verifyOtp({
-        email: targetEmail,
-        token: cleanToken,
-        type: 'email',
-      });
-      if (!error && data?.session) {
-        verified = true;
-      }
-    } catch {
-      // Fall through to simulated check
+  if (!targetEmail && identifier.trim()) {
+    const fallbackMatch = await lookupProfileInEnrollments(normalizeBdPhone(identifier), false);
+    if (fallbackMatch?.email) {
+      targetEmail = fallbackMatch.email;
     }
   }
 
-  // 2. Check preview test code or simulated OTP
-  if (!verified && tempState) {
-    if (tempState.otp && tempState.otp === cleanToken) {
-      verified = true;
-    } else if (cleanToken === '123456') {
-      verified = true;
-    }
-  } else if (!verified && cleanToken === '123456') {
-    verified = true;
-  }
-
-  if (!verified) {
+  if (!targetEmail) {
     return {
       success: false,
-      error: 'ভুল ভেরিফিকেশন কোড। অনুগ্রহ করে পুনরায় চেষ্টা করুন। (টেস্ট কোড: 123456)',
+      error: 'ইমেইল ঠিকানা পাওয়া যায়নি। অনুগ্রহ করে পুনরায় কোড পাঠান।',
+    };
+  }
+
+  const verifyRes = await verifySupabaseEmailOtp(targetEmail, cleanToken);
+  if (!verifyRes.success) {
+    return {
+      success: false,
+      error: verifyRes.error || 'ভুল বা মেয়াদোত্তীর্ণ ভেরিফিকেশন কোড। অনুগ্রহ করে পুনরায় চেষ্টা করুন।',
     };
   }
 
   // Build and persist user session
   const u = tempState?.userData;
   const session: UserSession = {
-    id: u?.id || u?.user_id || `user-${Date.now()}`,
+    id: u?.id || u?.user_id || verifyRes.userId || `user-${Date.now()}`,
     firstName: u?.first_name || 'Student',
     lastName: u?.last_name || '',
     email: targetEmail || u?.email || '',
     phone: u?.phone || '',
     whatsapp: u?.whatsapp || '',
+    district: u?.district || undefined,
     status: u?.status || 'pending',
     registeredAt: u?.created_at || new Date().toISOString(),
   };
@@ -514,3 +499,297 @@ export async function verifyQuickLoginOtp(
 
   return { success: true, session };
 }
+
+/**
+ * Resolves a complete UserSession from waitlist, course_enrollments, or Supabase user metadata.
+ */
+async function resolveUserSessionFromSupabase(
+  authUser: { id: string; email?: string; created_at?: string; user_metadata?: Record<string, any> } | null | undefined,
+  fallbackEmail: string,
+  persistSession = true
+): Promise<UserSession> {
+  const cleanEmail = normalizeEmail(authUser?.email || fallbackEmail);
+  let matchedProfile: {
+    id: string;
+    first_name: string;
+    last_name: string;
+    phone: string;
+    whatsapp?: string;
+    district?: string;
+    status: 'pending' | 'approved' | 'rejected' | 'contacted';
+    created_at: string;
+  } | null = null;
+
+  if (isSupabaseConfigured && cleanEmail) {
+    try {
+      const { data: wlRow } = await supabase
+        .from('waitlist')
+        .select('id, first_name, last_name, phone, whatsapp, status, created_at')
+        .eq('email', cleanEmail)
+        .maybeSingle();
+
+      if (wlRow) {
+        matchedProfile = {
+          id: wlRow.id,
+          first_name: wlRow.first_name || 'Student',
+          last_name: wlRow.last_name || '',
+          phone: wlRow.phone || '',
+          whatsapp: wlRow.whatsapp || '',
+          status: (wlRow.status as any) || 'pending',
+          created_at: wlRow.created_at || new Date().toISOString(),
+        };
+      }
+    } catch {
+      // Ignore if waitlist lookup blocked or empty
+    }
+  }
+
+  if (!matchedProfile && cleanEmail) {
+    const enrMatch = await lookupProfileInEnrollments(cleanEmail, true);
+    if (enrMatch) {
+      matchedProfile = {
+        id: enrMatch.id,
+        first_name: enrMatch.first_name,
+        last_name: enrMatch.last_name,
+        phone: enrMatch.phone,
+        whatsapp: enrMatch.whatsapp,
+        district: enrMatch.district,
+        status: enrMatch.status,
+        created_at: enrMatch.created_at,
+      };
+    }
+  }
+
+  const meta = authUser?.user_metadata || {};
+  const metaFullName = String(meta.full_name || '').trim();
+  const metaParts = metaFullName ? metaFullName.split(/\s+/) : [];
+
+  const session: UserSession = {
+    id: matchedProfile?.id || authUser?.id || `user-${Date.now()}`,
+    firstName: matchedProfile?.first_name || metaParts[0] || cleanEmail.split('@')[0] || 'Student',
+    lastName: matchedProfile?.last_name || metaParts.slice(1).join(' ') || '',
+    email: cleanEmail,
+    phone: matchedProfile?.phone || String(meta.phone || ''),
+    whatsapp: matchedProfile?.whatsapp || String(meta.phone || ''),
+    district: matchedProfile?.district || (meta.district ? String(meta.district) : undefined),
+    status: matchedProfile?.status || 'pending',
+    registeredAt: matchedProfile?.created_at || authUser?.created_at || new Date().toISOString(),
+  };
+
+  if (persistSession) {
+    setCurrentUserSession(session);
+  }
+  return session;
+}
+
+/**
+ * Sets the user's real Supabase Auth password immediately after email OTP verification.
+ */
+export async function setAccountPasswordAfterVerification(
+  password: string,
+  metadata?: { full_name?: string; phone?: string; district?: string }
+): Promise<{ success: boolean; error?: string }> {
+  if (!password || password.length < 6) {
+    return {
+      success: false,
+      error: 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।',
+    };
+  }
+
+  if (!isSupabaseConfigured) {
+    return {
+      success: false,
+      error: 'ডাটাবেস সার্ভিস কনফিগার করা নেই।',
+    };
+  }
+
+  try {
+    const { error } = await supabase.auth.updateUser({
+      password,
+      data: metadata,
+    });
+
+    if (error) {
+      const msg = error.message.toLowerCase();
+      // If user re-registered with the exact same password after proving OTP ownership, allow continuation
+      if (msg.includes('different from the old password') || msg.includes('same password')) {
+        return { success: true };
+      }
+      return {
+        success: false,
+        error: translateSupabaseAuthError(error.message),
+      };
+    }
+
+    return { success: true };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: translateSupabaseAuthError(err?.message || 'Failed to fetch'),
+    };
+  }
+}
+
+/**
+ * Real Email + Password Login via Supabase Auth (`signInWithPassword`).
+ */
+export async function loginWithEmailPassword(
+  email: string,
+  password: string
+): Promise<{ success: boolean; session?: UserSession; error?: string }> {
+  const cleanEmail = normalizeEmail(email);
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return {
+      success: false,
+      error: 'অনুগ্রহ করে সঠিক ইমেইল ঠিকানা লিখুন।',
+    };
+  }
+
+  if (!password) {
+    return {
+      success: false,
+      error: 'অনুগ্রহ করে আপনার পাসওয়ার্ড লিখুন।',
+    };
+  }
+
+  if (!isSupabaseConfigured) {
+    return {
+      success: false,
+      error: 'ডাটাবেস সার্ভিস কনফিগার করা নেই। অনুগ্রহ করে অ্যাডমিনের সাথে যোগাযোগ করুন।',
+    };
+  }
+
+  try {
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: cleanEmail,
+      password,
+    });
+
+    if (error || !data.user) {
+      return {
+        success: false,
+        error: translateSupabaseAuthError(error?.message || 'Invalid login credentials'),
+      };
+    }
+
+    const session = await resolveUserSessionFromSupabase(data.user, cleanEmail);
+    return { success: true, session };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: translateSupabaseAuthError(err?.message || 'Failed to fetch'),
+    };
+  }
+}
+
+/**
+ * Forgot Password Step 1: Send 6-digit verification code to existing user's Gmail.
+ */
+export async function sendForgotPasswordEmailOtp(
+  email: string
+): Promise<{ success: boolean; maskedEmail?: string; error?: string }> {
+  const cleanEmail = normalizeEmail(email);
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return {
+      success: false,
+      error: 'অনুগ্রহ করে সঠিক জিমেইল / ইমেইল ঠিকানা লিখুন।',
+    };
+  }
+
+  if (!isSupabaseConfigured) {
+    return {
+      success: false,
+      error: 'ডাটাবেস সার্ভিস কনফিগার করা নেই।',
+    };
+  }
+
+  try {
+    const { error } = await supabase.auth.signInWithOtp({
+      email: cleanEmail,
+      options: {
+        shouldCreateUser: false,
+      },
+    });
+
+    if (error) {
+      return {
+        success: false,
+        error: translateSupabaseAuthError(error.message),
+      };
+    }
+
+    return {
+      success: true,
+      maskedEmail: maskEmail(cleanEmail),
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: translateSupabaseAuthError(err?.message || 'Failed to fetch'),
+    };
+  }
+}
+
+/**
+ * Forgot Password Step 2: Verify the 6-digit Gmail OTP code.
+ */
+export async function verifyForgotPasswordOtp(
+  email: string,
+  token: string
+): Promise<{ success: boolean; error?: string }> {
+  const cleanEmail = normalizeEmail(email);
+  const cleanToken = normalizeOtpDigits(token);
+
+  if (cleanToken.length !== 6) {
+    return {
+      success: false,
+      error: 'অনুগ্রহ করে সঠিক ৬-ডিজিটের ভেরিফিকেশন কোড লিখুন।',
+    };
+  }
+
+  return verifySupabaseEmailOtp(cleanEmail, cleanToken);
+}
+
+/**
+ * Forgot Password Step 3: Update the verified user's password in Supabase Auth.
+ */
+export async function completeForgotPasswordReset(
+  email: string,
+  newPassword: string
+): Promise<{ success: boolean; session?: UserSession; error?: string }> {
+  if (!newPassword || newPassword.length < 6) {
+    return {
+      success: false,
+      error: 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।',
+    };
+  }
+
+  if (!isSupabaseConfigured) {
+    return {
+      success: false,
+      error: 'ডাটাবেস সার্ভিস কনফিগার করা নেই।',
+    };
+  }
+
+  try {
+    const { data, error } = await supabase.auth.updateUser({
+      password: newPassword,
+    });
+
+    if (error || !data.user) {
+      return {
+        success: false,
+        error: translateSupabaseAuthError(error?.message),
+      };
+    }
+
+    const session = await resolveUserSessionFromSupabase(data.user, email, false);
+    return { success: true, session };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: translateSupabaseAuthError(err?.message || 'Failed to fetch'),
+    };
+  }
+}
+

@@ -27,8 +27,17 @@ export const OtpInput: React.FC<OtpInputProps> = ({
     inputRefs.current[clamped]?.select();
   };
 
+  const toAsciiDigits = (raw: string) => {
+    const banglaDigits = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+    let out = raw;
+    for (let i = 0; i < 10; i++) {
+      out = out.split(banglaDigits[i]).join(String(i));
+    }
+    return out.replace(/\D/g, '');
+  };
+
   const handleDigitChange = (index: number, rawVal: string) => {
-    const numeric = rawVal.replace(/\D/g, '');
+    const numeric = toAsciiDigits(rawVal);
     if (!numeric) {
       const nextDigits = [...digits];
       nextDigits[index] = '';
@@ -89,7 +98,7 @@ export const OtpInput: React.FC<OtpInputProps> = ({
 
   const handlePaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
     e.preventDefault();
-    const pastedData = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, OTP_LENGTH);
+    const pastedData = toAsciiDigits(e.clipboardData.getData('text')).slice(0, OTP_LENGTH);
     if (!pastedData) return;
     onChange(pastedData);
     focusBox(Math.min(pastedData.length, OTP_LENGTH - 1));

@@ -53,6 +53,7 @@ import {
   PromoCodeItem,
   DEFAULT_COURSES,
   DEFAULT_PROMO_CODES,
+  ALLOWED_CATEGORIES,
 } from '../config/courses';
 import {
   CURRICULUM_TABS_BN,
@@ -153,8 +154,8 @@ export const AdminCheckPage: React.FC = () => {
 
   // Payment Settings State
   const [paymentSettings, setPaymentSettings] = useState<{ bKash: string; Nagad: string }>({
-    bKash: '01886-234567',
-    Nagad: '01712-345678',
+    bKash: '01XXXXXXXXX',
+    Nagad: '01XXXXXXXXX',
   });
   const [isSavingSettings, setIsSavingSettings] = useState(false);
 
@@ -163,6 +164,7 @@ export const AdminCheckPage: React.FC = () => {
   const [adminPromoCodes, setAdminPromoCodes] = useState<PromoCodeItem[]>(DEFAULT_PROMO_CODES);
   const [coursesSubTab, setCoursesSubTab] = useState<'courses' | 'promos' | 'enrollments'>('courses');
   const [courseFilter, setCourseFilter] = useState<string>('all');
+  const [adminCourseCategoryFilter, setAdminCourseCategoryFilter] = useState<string>('all');
   const [courseFeedback, setCourseFeedback] = useState<string>('');
   const [isSavingCourses, setIsSavingCourses] = useState<boolean>(false);
   const [editingCourseId, setEditingCourseId] = useState<string | null>(null);
@@ -206,7 +208,7 @@ export const AdminCheckPage: React.FC = () => {
   }>({
     title: '',
     batchName: '',
-    category: 'ড্রপশিপিং অ্যান্ড রিসেলিং',
+    category: 'ড্রপশিপিং রিসেলিং',
     subtitle: '',
     description: '',
     price: 1000,
@@ -412,7 +414,26 @@ export const AdminCheckPage: React.FC = () => {
       setWaitlistError(waitlistRes.error);
     }
     setFounders(foundersRes);
-    setAdminCourses(coursesRes);
+    if (
+      isSupabaseConfigured &&
+      localStorage.getItem('da_courses_cleared_v2') !== 'true'
+    ) {
+      try {
+        const { count } = await supabase
+          .from('courses')
+          .select('id', { count: 'exact', head: true });
+        if (count === 0) {
+          await saveCoursesList(DEFAULT_COURSES);
+          setAdminCourses(DEFAULT_COURSES);
+        } else {
+          setAdminCourses(coursesRes);
+        }
+      } catch {
+        setAdminCourses(coursesRes);
+      }
+    } else {
+      setAdminCourses(coursesRes);
+    }
     setAdminPromoCodes(promoRes);
     setStudentEnrollments(enrollmentsRes);
     setAdminCertificates(certsRes);
@@ -895,10 +916,14 @@ export const AdminCheckPage: React.FC = () => {
   };
 
   const handleRestoreDefaultCoursesList = async () => {
+    setIsSavingCourses(true);
     const defaults = await restoreDefaultCourses();
     setAdminCourses(defaults);
-    setCourseFeedback('ডিফল্ট ৩টি কোর্স পুনরুদ্ধার করা হয়েছে।');
-    setTimeout(() => setCourseFeedback(''), 4000);
+    setIsSavingCourses(false);
+    setCourseFeedback(
+      'ড্রপশিপিং রিসেলিং ও গ্লোবাল ড্রপশিপিং ক্যাটাগরিতে ৬টি ডেমো কোর্স সফলভাবে আপলোড করা হয়েছে!'
+    );
+    setTimeout(() => setCourseFeedback(''), 5000);
   };
 
   // Promo Handlers
@@ -1252,18 +1277,6 @@ export const AdminCheckPage: React.FC = () => {
                   )}
             </p>
 
-            {!isSupabaseConfigured && (
-              <div
-                role="status"
-                className="mb-6 p-3.5 rounded-[10px] bg-[#ffc765]/40 border border-[#171412]/25 text-[13px] text-[#171412]"
-              >
-                <strong>Preview Mode:</strong>{' '}
-                {t(
-                  'অনুমোদিত অ্যাডমিন ইমেইল এবং যেকোনো ৬-ডিজিটের কোড (যেমন: 123456) দিয়ে কন্ট্রোল সেন্টার টেস্ট করুন।',
-                  'Select an authorized admin email and enter any 6-digit code (e.g. 123456) to test the Admin Control Center.'
-                )}
-              </div>
-            )}
 
             {authError && (
               <div
@@ -3182,9 +3195,10 @@ export const AdminCheckPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={handleRestoreDefaultCoursesList}
-                      className="min-h-[44px] px-4 py-2 rounded-[50px] bg-[#fbf9ef] hover:bg-[#fff] text-[#171412] text-[12px] font-bold border border-[#171412]/30 transition-colors cursor-pointer"
+                      disabled={isSavingCourses}
+                      className="min-h-[44px] px-4 py-2 rounded-[50px] bg-[#fbf9ef] hover:bg-[#fff] text-[#171412] text-[12px] font-bold border border-[#171412]/30 transition-colors cursor-pointer disabled:opacity-60"
                     >
-                      {t('ডিফল্ট ৩টি কোর্স পুনরুদ্ধার', 'Reset Default Courses')}
+                      {t('ডেমো কোর্স আপলোড / রিস্টোর', 'Load Demo Courses')}
                     </button>
                   </>
                 ) : (
@@ -3285,12 +3299,42 @@ export const AdminCheckPage: React.FC = () => {
             -------------------------------------------------------------- */}
             {coursesSubTab === 'courses' && (
               <div className="flex flex-col gap-6">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="text-[13px] font-bold text-[#813502]">
                     {t(
                       `মোট ${adminCourses.length} টি কোর্স কনফিগার করা রয়েছে (${adminCourses.filter((c) => c.isActive).length} টি লাইভ/সক্রিয়)`,
                       `Total ${adminCourses.length} course(s) configured (${adminCourses.filter((c) => c.isActive).length} active/live)`
                     )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setAdminCourseCategoryFilter('all')}
+                      className={`px-3.5 py-1.5 rounded-full text-[12px] font-bold border transition-colors cursor-pointer ${
+                        adminCourseCategoryFilter === 'all'
+                          ? 'bg-[#171412] text-[#fbf9ef] border-[#171412]'
+                          : 'bg-[#fbf9ef] text-[#171412] border-[#171412]/20 hover:bg-[#f2f0e7]'
+                      }`}
+                    >
+                      {t('সবগুলো', 'All')} ({adminCourses.length})
+                    </button>
+                    {ALLOWED_CATEGORIES.map((cat) => {
+                      const count = adminCourses.filter((c) => c.category === cat).length;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setAdminCourseCategoryFilter(cat)}
+                          className={`px-3.5 py-1.5 rounded-full text-[12px] font-bold border transition-colors cursor-pointer ${
+                            adminCourseCategoryFilter === cat
+                              ? 'bg-[#059669] text-white border-[#059669]'
+                              : 'bg-[#fbf9ef] text-[#171412] border-[#171412]/20 hover:bg-[#f2f0e7]'
+                          }`}
+                        >
+                          {cat} ({count})
+                        </button>
+                      );
+                    })}
                   </div>
                   <button
                     type="button"
@@ -3303,7 +3347,13 @@ export const AdminCheckPage: React.FC = () => {
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {adminCourses.map((course, idx) => (
+                  {adminCourses
+                    .filter((c) =>
+                      adminCourseCategoryFilter === 'all'
+                        ? true
+                        : c.category === adminCourseCategoryFilter
+                    )
+                    .map((course, idx) => (
                     <div
                       key={course.id}
                       className={`rounded-[18px] border p-6 flex flex-col justify-between transition-all ${
@@ -4317,7 +4367,7 @@ export const AdminCheckPage: React.FC = () => {
                       type="text"
                       value={courseForm.batchName}
                       onChange={(e) => setCourseForm((prev) => ({ ...prev, batchName: e.target.value }))}
-                      placeholder="যেমন: Sakku Batch 1 বা সাক্কু ব্যাচ ০১"
+                      placeholder="যেমন: ব্যাচ ০১ বা ব্যাচ ০২"
                       className="w-full px-3.5 py-2.5 rounded-[10px] bg-[#fff] border border-[#171412]/30 text-[14px] text-[#171412] focus:border-[#ff7722] focus:outline-none"
                     />
                   </div>
@@ -4337,31 +4387,35 @@ export const AdminCheckPage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Category & Presets */}
+                {/* Category: Strictly Allowed 2 Categories */}
                 <div>
-                  <label htmlFor="course-category-input" className="block text-[13px] font-bold text-[#171412] mb-1">
+                  <label htmlFor="course-category-select" className="block text-[13px] font-bold text-[#171412] mb-1">
                     ক্যাটাগরি (Category) *
                   </label>
-                  <input
-                    id="course-category-input"
-                    type="text"
+                  <select
+                    id="course-category-select"
                     required
                     value={courseForm.category}
                     onChange={(e) => setCourseForm((prev) => ({ ...prev, category: e.target.value }))}
-                    placeholder="যেমন: ড্রপশিপিং ই-কমার্স ব্যবসা / ড্রপশিপিং রিসেলার ব্যবসা / ডিজিটাল মার্কেটিং"
-                    className="w-full px-3.5 py-2.5 rounded-[10px] bg-[#fff] border border-[#171412]/30 text-[14px] text-[#171412] focus:border-[#ff7722] focus:outline-none"
-                  />
-                  <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[11px]">
-                    <span className="font-bold text-[#813502]">দ্রুত সিলেক্ট:</span>
-                    {(['ড্রপশিপিং অ্যান্ড রিসেলিং', 'গ্লোবাল ড্রপশিপিং'] as const).map((cat) => (
+                    className="w-full px-3.5 py-2.5 rounded-[10px] bg-[#fff] border border-[#171412]/30 text-[14px] text-[#171412] font-semibold focus:border-[#ff7722] focus:outline-none cursor-pointer"
+                  >
+                    {ALLOWED_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="flex flex-wrap items-center gap-2 mt-2 text-[12px]">
+                    <span className="font-bold text-[#813502]">বাছাই করুন:</span>
+                    {ALLOWED_CATEGORIES.map((cat) => (
                       <button
                         key={cat}
                         type="button"
                         onClick={() => setCourseForm((prev) => ({ ...prev, category: cat }))}
-                        className={`px-2 py-0.5 rounded-[50px] border font-semibold cursor-pointer ${
+                        className={`px-3 py-1 rounded-[50px] border font-bold cursor-pointer transition-all ${
                           courseForm.category === cat
-                            ? 'bg-[#171412] text-white border-[#171412]'
-                            : 'bg-[#f2f0e7] hover:bg-[#ffc765] border-[#171412]/20'
+                            ? 'bg-[#059669] text-white border-[#059669] shadow-sm'
+                            : 'bg-[#f2f0e7] hover:bg-[#ffc765] border-[#171412]/20 text-[#171412]'
                         }`}
                       >
                         {cat}
@@ -4396,6 +4450,8 @@ export const AdminCheckPage: React.FC = () => {
                       <div className="flex flex-wrap gap-1 mt-1.5">
                         <span className="text-[10px] font-bold text-[#813502] mr-1">রেডি থাম্বনেইল:</span>
                         {[
+                          { label: 'ড্রপশিপিং রিসেলিং', url: '/images/dropshipping_reselling_thumbnail_1792734250256.jpg' },
+                          { label: 'গ্লোবাল ড্রপশিপিং', url: '/images/dropshipping_international_thumbnail_1792734264813.jpg' },
                           { label: 'ই-কমার্স', url: '/images/course_shopify_ecommerce_1791567740931.jpg' },
                           { label: 'রিসেলার', url: '/images/course_dropshipping_basic_1791567728755.jpg' },
                           { label: 'মার্কেটিং', url: '/images/course_digital_marketing_1791567751610.jpg' },

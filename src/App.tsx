@@ -12,7 +12,6 @@ import { Navigation } from './components/Navigation';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import { HomePage } from './pages/HomePage';
 import { JoinWaitlistPage } from './pages/JoinWaitlistPage';
-import { WaitlistConfirmedPage } from './pages/WaitlistConfirmedPage';
 import { getCurrentUserSession, subscribeToAuthSession, UserSession } from './services/auth';
 
 const LoginPage = React.lazy(() =>
@@ -91,7 +90,7 @@ function LoggedInGuard({ children }: { children: React.ReactNode }) {
   const location = useLocation();
 
   if (session) {
-    if (location.pathname === '/register' || location.pathname === '/login' || location.pathname === '/registration') {
+    if (location.pathname === '/login') {
       return <Navigate to="/dashboard" replace />;
     }
   }
@@ -122,10 +121,18 @@ function AppShell() {
     setAnim('intro');
   }, [setAnim, setAnimRunKey]);
 
+  const location = useLocation();
+  const isDashboardRoute = [
+    '/dashboard',
+    '/my-courses',
+    '/certificates',
+    '/profile',
+  ].some((p) => location.pathname === p || location.pathname.startsWith(`${p}/`));
+
   return (
     <>
       <ScrollToTopOnRouteChange />
-      <div className="min-h-screen flex flex-col bg-white text-[#171412] pb-16 sm:pb-0 selection:bg-[#059669] selection:text-white">
+      <div className="min-h-screen flex flex-col bg-white text-[#171412] selection:bg-[#059669] selection:text-white">
         <Navigation />
         <div className="flex-1">
           <Suspense
@@ -137,10 +144,11 @@ function AppShell() {
             }
           >
             <Routes>
-              <Route path="/" element={<HomePage setAnim={setAnim} onRegisterClick={triggerRegister} />} />
+              <Route path="/" element={<HomePage setAnim={setAnim} onRegisterClick={triggerRegister} forceLanding={true} />} />
               <Route path="/login" element={<LoggedInGuard><LoginPage /></LoggedInGuard>} />
-              <Route path="/register" element={<LoggedInGuard><RegistrationPage setAnim={setAnim} setAnimRunKey={setAnimRunKey} /></LoggedInGuard>} />
-              <Route path="/registration" element={<LoggedInGuard><RegistrationPage setAnim={setAnim} setAnimRunKey={setAnimRunKey} /></LoggedInGuard>} />
+              <Route path="/register" element={<RegistrationPage setAnim={setAnim} setAnimRunKey={setAnimRunKey} />} />
+              <Route path="/registration" element={<RegistrationPage setAnim={setAnim} setAnimRunKey={setAnimRunKey} />} />
+              <Route path="/waitlist" element={<JoinWaitlistPage setAnim={setAnim} onVerifiedSuccess={() => navigate('/dashboard')} />} />
               
               <Route path="/dashboard" element={<ProtectedRoute><HomePage setAnim={setAnim} /></ProtectedRoute>} />
               <Route path="/course/:id" element={<CourseDetailsPage />} />
@@ -156,6 +164,7 @@ function AppShell() {
             </Routes>
           </Suspense>
         </div>
+        {!isDashboardRoute && <Footer />}
       </div>
 
       <EduAnimation

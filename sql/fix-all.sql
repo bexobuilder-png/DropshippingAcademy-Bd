@@ -146,23 +146,65 @@ begin
 
   if v_is_email then
     v_clean := lower(v_clean);
-    select id, user_id, first_name, last_name, email, phone, whatsapp, status, created_at
+    select id::text as id, first_name, last_name, email, phone, whatsapp, status, created_at
     into v_user
     from public.waitlist
     where lower(trim(email)) = v_clean
     limit 1;
+
+    if not found and exists (select 1 from information_schema.tables where table_schema = 'public' and table_name = 'course_enrollments') then
+      select
+        ce.id,
+        split_part(trim(ce.student_name), ' ', 1) as first_name,
+        case
+          when position(' ' in trim(ce.student_name)) > 0
+            then trim(substring(trim(ce.student_name) from position(' ' in trim(ce.student_name)) + 1))
+          else ''
+        end as last_name,
+        ce.student_email as email,
+        ce.student_phone as phone,
+        ce.student_phone as whatsapp,
+        ce.status,
+        ce.created_at
+      into v_user
+      from public.course_enrollments ce
+      where lower(trim(coalesce(ce.student_email, ''))) = v_clean
+      order by ce.created_at desc
+      limit 1;
+    end if;
   else
     v_norm_phone := public.normalize_bd_phone(v_clean);
-    select id, user_id, first_name, last_name, email, phone, whatsapp, status, created_at
+    select id::text as id, first_name, last_name, email, phone, whatsapp, status, created_at
     into v_user
     from public.waitlist
     where public.normalize_bd_phone(phone) = v_norm_phone
        or public.normalize_bd_phone(whatsapp) = v_norm_phone
     limit 1;
+
+    if not found and exists (select 1 from information_schema.tables where table_schema = 'public' and table_name = 'course_enrollments') then
+      select
+        ce.id,
+        split_part(trim(ce.student_name), ' ', 1) as first_name,
+        case
+          when position(' ' in trim(ce.student_name)) > 0
+            then trim(substring(trim(ce.student_name) from position(' ' in trim(ce.student_name)) + 1))
+          else ''
+        end as last_name,
+        ce.student_email as email,
+        ce.student_phone as phone,
+        ce.student_phone as whatsapp,
+        ce.status,
+        ce.created_at
+      into v_user
+      from public.course_enrollments ce
+      where public.normalize_bd_phone(ce.student_phone) = v_norm_phone
+      order by ce.created_at desc
+      limit 1;
+    end if;
   end if;
 
   -- 1. Check if user is registered
-  if v_user.id is null then
+  if v_user is null or v_user.id is null then
     return jsonb_build_object(
       'success', false,
       'code', 'not_found',
@@ -247,8 +289,15 @@ create table if not exists public.courses (
   is_running boolean not null default false,
   is_visible boolean not null default true,
   sort_order integer not null default 0,
+  thumbnail_url text,
+  enrollment_type text default 'payment',
+  required_promo_code text,
   updated_at timestamptz not null default now()
 );
+
+alter table public.courses add column if not exists thumbnail_url text;
+alter table public.courses add column if not exists enrollment_type text default 'payment';
+alter table public.courses add column if not exists required_promo_code text;
 
 create index if not exists idx_courses_running on public.courses(is_running) where is_running = true;
 create index if not exists idx_courses_active_visible on public.courses(is_active, is_visible);
@@ -290,61 +339,124 @@ exception
     null;
 end $$;
 
--- Seed default academy courses if the table is currently empty
+-- Seed demo academy courses across ড্রপশিপিং রিসেলিং and গ্লোবাল ড্রপশিপিং
 insert into public.courses (
-  id, title, batch_name, category, subtitle, description, highlights, duration, price, discount_price, badge, is_active, is_running, is_visible, sort_order
+  id, title, batch_name, category, subtitle, description, highlights, duration, price, discount_price, badge, is_active, is_running, is_visible, sort_order, thumbnail_url, enrollment_type
 )
 values
   (
-    'sakku-batch-1',
-    'সাক্কু ব্যাচ ১: ড্রপশিপিং ও ই-কমার্স মাস্টারক্লাস',
-    'Sakku Batch 1',
+    'reselling-dropshipping-starter',
+    'ড্রপশিপিং ও রিসেলিং বিজনেস মাস্টারক্লাস',
+    'রিসেলিং ব্যাচ ০১',
     'ড্রপশিপিং রিসেলিং',
-    'শূন্য থেকে প্রফেশনাল অনলাইন ব্যবসা গড়ার সম্পূর্ণ হ্যান্ডস-অন ট্রেনিং',
-    'পণ্য রিসার্চ, দেশি ও আন্তর্জাতিক সাপ্লায়ার ম্যানেজমেন্ট, হাই-কনভার্টিং স্টোর সেটআপ এবং মেটা/টিকটক পেইড বিজ্ঞাপনের পূর্ণাঙ্গ স্ট্র্যাটেজি নিয়ে সাজানো বিশেষ ব্যাচ। সরাসরি লাইভ ক্লাসে মেন্টরদের সাথে কাজ শিখুন।',
-    array['হ্যান্ডস-অন প্রজেক্ট ও লাইভ সাপোর্ট', 'সাপ্লায়ার ও পেমেন্ট গেটওয়ে ইন্টিগ্রেশন', '২৪/৭ ডেডিকেটেড স্টুডেন্ট হেল্পডেস্ক', 'কোর্স শেষে ভেরিফায়েড সার্টিফিকেট'],
-    '৮ সপ্তাহ · লাইভ ক্লাস',
-    1000,
+    'পণ্য না কিনেই শূন্য ইনভেস্টমেন্টে দেশি সাপ্লায়ারের মাধ্যমে রিসেলিং ও ড্রপশিপিং ব্যবসা শুরু করুন',
+    'বাংলাদেশে ভেরিফায়েড হোলসেল সাপ্লায়ার সোর্সিং, ফেসবুক পেজ ও মার্কেটপ্লেস সেটআপ, কাস্টমার অর্ডার হ্যান্ডলিং এবং ক্যাশ অন ডেলিভারি (COD) কুরিয়ার ম্যানেজমেন্টের সম্পূর্ণ প্র্যাকটিক্যাল প্রশিক্ষণ।',
+    array['ভেরিফায়েড দেশি হোলসেল সাপ্লায়ার নেটওয়ার্ক লিস্ট', 'ফেসবুক পেজ, শপ ও মার্কেটপ্লেস প্রফেশনাল সেটআপ', 'স্টেডফাস্ট ও পাঠাও কুরিয়ার COD অটোমেশন', 'শূন্য ইনভেস্টমেন্টে প্রথম ৩০ দিনের সেলস রোডম্যাপ'],
+    '৮ সপ্তাহ · লাইভ ক্লাস ও প্রজেক্ট',
+    1500,
     1000,
     'জনপ্রিয় ব্যাচ',
     true,
     true,
     true,
-    1
+    1,
+    '/images/dropshipping_reselling_thumbnail_1792734250256.jpg',
+    'payment'
   ),
   (
-    'digital-marketing-growth',
-    'ডিজিটাল মার্কেটিং ও সেলস গ্রোথ মাস্টারক্লাস',
-    'Growth Batch',
-    'মার্কেটিং কিভাবে করবেন',
-    'অরগানিক ও পেইড ক্যাম্পেইনে বিক্রয় বাড়ানোর পূর্ণাঙ্গ গাইডলাইন',
-    'সোশ্যাল মিডিয়া পেইজ মনিটাইজেশন, টার্গেটেড ফেসবুক ও টিকটক ক্যাম্পেইন সেটআপ এবং রিটার্গেটিং ফানেল তৈরির বাস্তবসম্মত প্রশিক্ষণ।',
-    array['ফেসবুক ও মেটা অ্যাড ম্যানেজার স্ট্র্যাটেজি', 'কনভার্সন অপ্টিমাইজেশন ও বাজেট স্কেলিং', 'সেলস ফানেল ও কাস্টমার রিটেনশন', 'লাইভ কেস স্টাডি অ্যানালাইসিস'],
-    '৬ সপ্তাহ · লাইভ ক্লাস',
-    1000,
-    1000,
-    'বিশেষ ছাড়',
+    'reselling-fb-ads-scaling',
+    'ফেসবুক অ্যাডস ও লোকাল ড্রপশিপিং স্কেলিং',
+    'অ্যাডস ব্যাচ ০২',
+    'ড্রপশিপিং রিসেলিং',
+    'টার্গেটেড মেটা অ্যাডস ও হাই-কনভার্টিং কন্টেন্ট দিয়ে প্রতিদিন ২০+ অর্ডার আনার কৌশল',
+    'লোকাল ড্রপশিপিং ও রিসেলিং পণ্যের জন্য কম বাজেটে লাভজনক মেটা অ্যাড ক্যাম্পেইন, পিক্সেল ট্র্যাকিং, প্রোডাক্ট ভিডিও স্ক্রিপ্ট এবং রিটার্ন রেশিও কমিয়ে প্রফিট বাড়ানোর বাস্তবসম্মত গাইড।',
+    array['মেটা অ্যাডস ম্যানেজার ও অডিয়েন্স টার্গেটিং ফ্রেমওয়ার্ক', 'উইনিং প্রোডাক্ট টেস্টিং ও বাজেট স্কেলিং মেথড', 'হাই-কনভার্টিং প্রোডাক্ট ভিডিও ও অ্যাড কপি', 'রিটার্ন রেশিও কমিয়ে নেট প্রফিট মার্জিন বৃদ্ধি'],
+    '৬ সপ্তাহ · লাইভ ক্যাম্পেইন ল্যাব',
+    1800,
+    1200,
+    'বেস্টসেলার',
     true,
     false,
     true,
-    2
+    2,
+    '/images/course_digital_marketing_1791567751610.jpg',
+    'payment'
   ),
   (
-    'shopify-ecommerce-pro',
-    'শপিফাই ও কমপ্লিট ই-কমার্স ডেভেলপমেন্ট',
-    'Pro Batch',
-    'ই-কমার্স ওয়েবসাইট তৈরি',
-    'কোডিং ছাড়াই প্রিমিয়াম অনলাইন স্টোর নির্মাণ ও অটোমেশন',
-    'শপিফাই প্ল্যাটফর্মে প্রফেশনাল ড্রপশিপিং শপ ডিজাইন, অ্যাপস ও পেমেন্ট গেটওয়ে সেটআপ এবং অর্ডার অটোমেশন প্রক্রিয়া সহজ ভাষায় শিখুন।',
-    array['কোডিং ছাড়া শপিফাই স্টোর ডিজাইন', 'ইনভেন্টরি ও ড্রপশিপিং প্লাগইন ইন্টিগ্রেশন', 'মোবাইল-ফার্স্ট চেকআউট অপ্টিমাইজেশন', 'বিজনেস স্কেলিং রোডম্যাপ'],
-    '১০ সপ্তাহ · লাইভ ক্লাস',
-    1000,
-    1000,
+    'reselling-ecommerce-automation',
+    'লোকাল ই-কমার্স স্টোর ও অর্ডার অটোমেশন',
+    'অটোমেশন ব্যাচ ০৩',
+    'ড্রপশিপিং রিসেলিং',
+    'কোডিং ছাড়াই ল্যান্ডিং পেজ, ইনভয়েস ও অটোমেটেড অর্ডার ট্র্যাকিং সিস্টেম তৈরি করুন',
+    'ফেসবুকের পাশাপাশি নিজস্ব ওয়েবসাইট ও ল্যান্ডিং পেজ তৈরি, বিকাশ/নগদ/COD চেকআউট, ফেইক অর্ডার ফিল্টারিং এবং টিম ছাড়াই রিসেলিং ব্যবসা পরিচালনার স্মার্ট অটোমেশন।',
+    array['সিঙ্গেল-প্রোডাক্ট হাই-কনভার্টিং ল্যান্ডিং পেজ ডিজাইন', 'কুরিয়ার এপিআই ইন্টিগ্রেশন ও ফেইক অর্ডার প্রটেকশন', 'হোয়াটসঅ্যাপ ও মেসেঞ্জার অর্ডার কনফার্মেশন বট', 'কাস্টমার রিটেনশন ও রি-মার্কেটিং ফানেল সেটআপ'],
+    '৬ সপ্তাহ · প্র্যাকটিক্যাল ওয়ার্কশপ',
+    2000,
+    1500,
+    'নতুন ব্যাচ',
+    true,
+    false,
+    true,
+    3,
+    '/images/course_dropshipping_basic_1791567728755.jpg',
+    'payment'
+  ),
+  (
+    'global-shopify-dropshipping-pro',
+    'গ্লোবাল শপিফাই ড্রপশিপিং মাস্টারক্লাস',
+    'গ্লোবাল ব্যাচ ০১',
+    'গ্লোবাল ড্রপশিপিং',
+    'বাংলাদেশ থেকেই US, UK ও ইউরোপের বাজারে প্রফিটেবল শপিফাই ড্রপশিপিং স্টোর গড়ে তুলুন',
+    'আন্তর্জাতিক মার্কেটের জন্য প্রিমিয়াম শপিফাই স্টোর ডিজাইন, উইনিং প্রোডাক্ট রিসার্চ, CJdropshipping ও AutoDS ফুলফিলমেন্ট এবং ডলার পেমেন্ট গেটওয়ে সেটআপের এ-টু-জেড হ্যান্ডস-অন ট্রেনিং।',
+    array['US/UK মার্কেট উপযোগী ব্র্যান্ডেড শপিফাই স্টোর বিল্ডিং', 'গ্লোবাল উইনিং প্রোডাক্ট রিসার্চ ও কম্পিটিটর অ্যানালাইসিস', 'CJdropshipping ও প্রাইভেট সাপ্লায়ার এজেন্ট ফুলফিলমেন্ট', 'ইন্টারন্যাশনাল পেমেন্ট গেটওয়ে ও ডলার উইথড্রয়াল গাইড'],
+    '১০ সপ্তাহ · লাইভ ইন্টারন্যাশনাল মেন্টরশিপ',
+    3000,
+    2000,
+    'প্রিমিয়াম',
+    true,
+    false,
+    true,
+    4,
+    '/images/dropshipping_international_thumbnail_1792734264813.jpg',
+    'payment'
+  ),
+  (
+    'global-tiktok-meta-ads',
+    'গ্লোবাল টিকটক ও মেটা অ্যাডস স্কেলিং',
+    'গ্লোবাল অ্যাডস ০২',
+    'গ্লোবাল ড্রপশিপিং',
+    'আন্তর্জাতিক ক্রেতাদের কাছে TikTok Ads ও Meta Ads দিয়ে ডলারে সেলস স্কেল করার কৌশল',
+    'ইউএসএ ও ইউরোপের বাজারে ভাইরাল UGC ভিডিও অ্যাড তৈরি, TikTok Ads Manager এবং Meta CBO/ABO টেস্টিং ফ্রেমওয়ার্ক ব্যবহার করে ধারাবাহিক ডলার সেলস আনার পূর্ণাঙ্গ প্রশিক্ষণ।',
+    array['TikTok ও Meta গ্লোবাল অ্যাড অ্যাকাউন্ট সেটআপ ও পলিসি', 'ভাইরাল UGC ভিডিও ক্রিয়েটিভ, হুক ও এডিটিং ফর্মুলা', 'ROAS, CPA ও ব্রেক-ইভেন অ্যানালাইসিস এবং স্কেলিং মেথড', 'লাইভ ইন্টারন্যাশনাল ড্রপশিপিং স্টোর কেস স্টাডি'],
+    '৮ সপ্তাহ · লাইভ অ্যাড অ্যাকাউন্ট রিভিউ',
+    2500,
+    1800,
     'অ্যাডভান্সড',
     true,
     false,
     true,
-    3
+    5,
+    '/images/course_shopify_ecommerce_1791567740931.jpg',
+    'payment'
+  ),
+  (
+    'global-product-branding-llc',
+    'ইন্টারন্যাশনাল প্রোডাক্ট রিসার্চ ও ব্র্যান্ড বিল্ডিং',
+    'ব্র্যান্ড ব্যাচ ০৩',
+    'গ্লোবাল ড্রপশিপিং',
+    'সিঙ্গেল-প্রোডাক্ট ব্র্যান্ডেড স্টোর, প্রাইভেট লেবেলিং এবং গ্লোবাল বিজনেস সেটআপ',
+    'সাধারণ ড্রপশিপিং থেকে বেরিয়ে হাই-ভ্যালু ব্র্যান্ডেড স্টোর তৈরি, কাস্টম প্যাকেজিং, স্পাই টুল ব্যবহার করে ট্রেন্ডিং নিস নির্বাচন এবং দীর্ঘমেয়াদি গ্লোবাল ই-কমার্স ব্র্যান্ড গঠন।',
+    array['অ্যাডভান্সড প্রোডাক্ট স্পাই টুল ও মার্কেট ভ্যালিডেশন', 'প্রাইভেট লেবেলিং, কাস্টম লোগো ও ব্র্যান্ড প্যাকেজিং', 'Klaviyo ইমেইল মার্কেটিং ও অ্যাবান্ডন্ড কার্ট রিকভারি', 'গ্লোবাল কাস্টমার সাপোর্ট ও চার্জব্যাক প্রতিরোধ কৌশল'],
+    '৬ সপ্তাহ · গ্লোবাল ব্র্যান্ডিং ল্যাব',
+    2500,
+    1500,
+    'বিশেষ ছাড়',
+    true,
+    false,
+    true,
+    6,
+    '/images/hero_laptop_business_1791567717121.jpg',
+    'payment'
   )
 on conflict (id) do nothing;
 
@@ -418,9 +530,123 @@ grant execute on function public.get_waitlist_directory(text, text, int, int) to
 grant execute on function public.get_waitlist_counts() to anon, authenticated;
 
 -- ============================================================================
+-- SECTION 5: PUBLIC.COURSE_ENROLLMENTS & PUBLIC.CERTIFICATES TABLES + RLS
+-- ============================================================================
+
+create table if not exists public.course_enrollments (
+  id text primary key,
+  course_id text not null default '',
+  course_title text not null default '',
+  course_category text not null default '',
+  student_name text not null,
+  student_phone text not null,
+  student_email text,
+  district text,
+  enrollment_type text not null default 'payment' check (enrollment_type in ('payment', 'promo_only')),
+  promo_code_used text,
+  payment_method text,
+  sender_phone text,
+  trx_id text,
+  amount_paid integer not null default 0,
+  status text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
+  notes text,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_course_enrollments_email on public.course_enrollments(student_email);
+create index if not exists idx_course_enrollments_phone on public.course_enrollments(student_phone);
+create index if not exists idx_course_enrollments_created_at on public.course_enrollments(created_at desc);
+
+alter table public.course_enrollments enable row level security;
+
+grant select, insert on table public.course_enrollments to anon, authenticated;
+grant update, delete on table public.course_enrollments to authenticated;
+
+drop policy if exists "Anyone can insert course enrollments" on public.course_enrollments;
+create policy "Anyone can insert course enrollments"
+  on public.course_enrollments
+  for insert
+  to anon, authenticated
+  with check (true);
+
+drop policy if exists "Students or admins can view course enrollments" on public.course_enrollments;
+create policy "Students or admins can view course enrollments"
+  on public.course_enrollments
+  for select
+  to authenticated
+  using (
+    lower(coalesce(student_email, '')) = lower(coalesce(auth.jwt() ->> 'email', ''))
+    or lower(coalesce(auth.jwt() ->> 'email', '')) in ('bexobuilder@gmail.com', 'rohit007jsr@gmail.com')
+  );
+
+drop policy if exists "Authorized admins can manage course enrollments" on public.course_enrollments;
+create policy "Authorized admins can manage course enrollments"
+  on public.course_enrollments
+  for all
+  to authenticated
+  using (
+    lower(coalesce(auth.jwt() ->> 'email', '')) in ('bexobuilder@gmail.com', 'rohit007jsr@gmail.com')
+  )
+  with check (
+    lower(coalesce(auth.jwt() ->> 'email', '')) in ('bexobuilder@gmail.com', 'rohit007jsr@gmail.com')
+  );
+
+create table if not exists public.certificates (
+  id text primary key,
+  student_email text not null,
+  student_name text not null,
+  course_id text not null,
+  course_title text not null,
+  issue_date text not null,
+  certificate_id text unique not null,
+  download_url text,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_certificates_student_email on public.certificates(student_email);
+create index if not exists idx_certificates_created_at on public.certificates(created_at desc);
+
+alter table public.certificates enable row level security;
+
+grant select, insert, update, delete on table public.certificates to authenticated;
+
+drop policy if exists "Students or admins can view certificates" on public.certificates;
+create policy "Students or admins can view certificates"
+  on public.certificates
+  for select
+  to authenticated
+  using (
+    lower(student_email) = lower(coalesce(auth.jwt() ->> 'email', ''))
+    or lower(coalesce(auth.jwt() ->> 'email', '')) in ('bexobuilder@gmail.com', 'rohit007jsr@gmail.com')
+  );
+
+drop policy if exists "Authorized admins can manage certificates" on public.certificates;
+create policy "Authorized admins can manage certificates"
+  on public.certificates
+  for all
+  to authenticated
+  using (
+    lower(coalesce(auth.jwt() ->> 'email', '')) in ('bexobuilder@gmail.com', 'rohit007jsr@gmail.com')
+  )
+  with check (
+    lower(coalesce(auth.jwt() ->> 'email', '')) in ('bexobuilder@gmail.com', 'rohit007jsr@gmail.com')
+  );
+
+do $$
+begin
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and tablename = 'course_enrollments') then
+    alter publication supabase_realtime add table public.course_enrollments;
+  end if;
+exception
+  when undefined_object then
+    null;
+end $$;
+
+-- ============================================================================
 -- VERIFICATION CONFIRMATION OUTPUT
 -- ============================================================================
 select
   'FIX APPLIED SUCCESSFULLY' as status,
   (select count(*) from public.courses) as total_courses,
-  (select count(*) from public.waitlist) as total_waitlist_entries;
+  (select count(*) from public.waitlist) as total_waitlist_entries,
+  (select count(*) from public.course_enrollments) as total_enrollments;

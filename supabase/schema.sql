@@ -286,5 +286,117 @@ exception
     null;
 end $$;
 
+-- ============================================================================
+-- TABLE 7: public.course_enrollments (Course Registrations & Payment Verification)
+-- ============================================================================
+create table if not exists public.course_enrollments (
+  id text primary key,
+  course_id text not null default '',
+  course_title text not null default '',
+  course_category text not null default '',
+  student_name text not null,
+  student_phone text not null,
+  student_email text,
+  district text,
+  enrollment_type text not null default 'payment' check (enrollment_type in ('payment', 'promo_only')),
+  promo_code_used text,
+  payment_method text,
+  sender_phone text,
+  trx_id text,
+  amount_paid integer not null default 0,
+  status text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
+  notes text,
+  created_at timestamptz not null default now()
+);
 
+create index if not exists idx_course_enrollments_email on public.course_enrollments(student_email);
+create index if not exists idx_course_enrollments_phone on public.course_enrollments(student_phone);
+create index if not exists idx_course_enrollments_created_at on public.course_enrollments(created_at desc);
 
+alter table public.course_enrollments enable row level security;
+
+grant select, insert on table public.course_enrollments to anon, authenticated;
+grant update, delete on table public.course_enrollments to authenticated;
+
+drop policy if exists "Anyone can insert course enrollments" on public.course_enrollments;
+create policy "Anyone can insert course enrollments"
+  on public.course_enrollments
+  for insert
+  to anon, authenticated
+  with check (true);
+
+drop policy if exists "Students or admins can view course enrollments" on public.course_enrollments;
+create policy "Students or admins can view course enrollments"
+  on public.course_enrollments
+  for select
+  to authenticated
+  using (
+    lower(coalesce(student_email, '')) = lower(coalesce(auth.jwt() ->> 'email', ''))
+    or lower(coalesce(auth.jwt() ->> 'email', '')) in ('bexobuilder@gmail.com', 'rohit007jsr@gmail.com')
+  );
+
+drop policy if exists "Authorized admins can manage course enrollments" on public.course_enrollments;
+create policy "Authorized admins can manage course enrollments"
+  on public.course_enrollments
+  for all
+  to authenticated
+  using (
+    lower(coalesce(auth.jwt() ->> 'email', '')) in ('bexobuilder@gmail.com', 'rohit007jsr@gmail.com')
+  )
+  with check (
+    lower(coalesce(auth.jwt() ->> 'email', '')) in ('bexobuilder@gmail.com', 'rohit007jsr@gmail.com')
+  );
+
+-- ============================================================================
+-- TABLE 8: public.certificates (Issued Course Completion Certificates)
+-- ============================================================================
+create table if not exists public.certificates (
+  id text primary key,
+  student_email text not null,
+  student_name text not null,
+  course_id text not null,
+  course_title text not null,
+  issue_date text not null,
+  certificate_id text unique not null,
+  download_url text,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_certificates_student_email on public.certificates(student_email);
+create index if not exists idx_certificates_created_at on public.certificates(created_at desc);
+
+alter table public.certificates enable row level security;
+
+grant select, insert, update, delete on table public.certificates to authenticated;
+
+drop policy if exists "Students or admins can view certificates" on public.certificates;
+create policy "Students or admins can view certificates"
+  on public.certificates
+  for select
+  to authenticated
+  using (
+    lower(student_email) = lower(coalesce(auth.jwt() ->> 'email', ''))
+    or lower(coalesce(auth.jwt() ->> 'email', '')) in ('bexobuilder@gmail.com', 'rohit007jsr@gmail.com')
+  );
+
+drop policy if exists "Authorized admins can manage certificates" on public.certificates;
+create policy "Authorized admins can manage certificates"
+  on public.certificates
+  for all
+  to authenticated
+  using (
+    lower(coalesce(auth.jwt() ->> 'email', '')) in ('bexobuilder@gmail.com', 'rohit007jsr@gmail.com')
+  )
+  with check (
+    lower(coalesce(auth.jwt() ->> 'email', '')) in ('bexobuilder@gmail.com', 'rohit007jsr@gmail.com')
+  );
+
+do $$
+begin
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and tablename = 'course_enrollments') then
+    alter publication supabase_realtime add table public.course_enrollments;
+  end if;
+exception
+  when undefined_object then
+    null;
+end $$;

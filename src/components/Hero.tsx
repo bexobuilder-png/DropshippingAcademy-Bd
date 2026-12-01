@@ -5,7 +5,7 @@ type Lang = "bn" | "en";
 
 const HERO_CONTENT = {
   bn: {
-    batch: "লাইভ ব্যাচ ০১",
+    batch: "ড্রপশিপিং একাডেমি বাংলাদেশ",
     h1a: "ড্রপশিপিং ও ই-কমার্স",
     h1b: "ব্যবসা শিখুন",
     lead: "ঘরে বসে অনলাইন ব্যবসা শুরু করুন। আমাদের প্রফেশনাল কোর্সের মাধ্যমে শিখুন ড্রপশিপিং, ই-কমার্স, মার্কেটিং এবং ডিজিটাল বিজনেসের সকল কৌশল।",
@@ -16,7 +16,7 @@ const HERO_CONTENT = {
     f3: "২৪/৭ সাপোর্ট",
   },
   en: {
-    batch: "Live Batch 01",
+    batch: "Dropshipping Academy BD",
     h1a: "Dropshipping & E-commerce",
     h1b: "Learn the Business",
     lead: "Start an online business from home. Our professional course teaches dropshipping, e-commerce, marketing, and every skill of digital business.",
@@ -28,15 +28,28 @@ const HERO_CONTENT = {
   },
 };
 
+export interface HeroContent {
+  batch: string;
+  h1a: string;
+  h1b: string;
+  lead: string;
+  register: string;
+  how: string;
+  f1: string;
+  f2: string;
+  f3: string;
+}
+
 interface Props {
   lang?: Lang;
   onRegister: () => void;
   onScrollToSteps?: () => void;
   onOpenContact?: () => void;
+  content?: HeroContent;
 }
 
-export default function Hero({ lang = "bn", onRegister, onScrollToSteps, onOpenContact }: Props) {
-  const t = HERO_CONTENT[lang] || HERO_CONTENT.bn;
+export default function Hero({ lang = "bn", onRegister, onScrollToSteps, onOpenContact, content }: Props) {
+  const t = content || HERO_CONTENT[lang] || HERO_CONTENT.bn;
 
   return (
     <section

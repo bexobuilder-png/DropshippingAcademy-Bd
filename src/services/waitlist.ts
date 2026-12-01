@@ -99,30 +99,7 @@ export interface WaitlistDbRow {
 }
 
 export function appendLocalWaitlistEntry(formData: WaitlistFormValues): void {
-  try {
-    const raw = localStorage.getItem(LOCAL_WAITLIST_ENTRIES_KEY);
-    const list: WaitlistDbRow[] = raw ? JSON.parse(raw) : [];
-    const normalizedEmail = formData.email.trim().toLowerCase();
-    const exists = list.some((item) => item.email.toLowerCase() === normalizedEmail);
-    if (!exists) {
-      const newRow: WaitlistDbRow = {
-        id: crypto.randomUUID ? crypto.randomUUID() : `local-${Date.now()}`,
-        user_id: `user-${Date.now()}`,
-        first_name: formData.firstName.trim(),
-        last_name: formData.lastName.trim(),
-        date_of_birth: formData.dateOfBirth,
-        phone: formData.phone,
-        whatsapp: formData.whatsapp,
-        email: normalizedEmail,
-        consent_accepted: formData.consentAccepted,
-        status: 'pending',
-        created_at: new Date().toISOString(),
-      };
-      localStorage.setItem(LOCAL_WAITLIST_ENTRIES_KEY, JSON.stringify([newRow, ...list]));
-    }
-  } catch {
-    // Ignore storage errors
-  }
+  // No-op in production
 }
 
 export interface ConfirmedWaitlistRecord {
@@ -149,7 +126,7 @@ export function saveHeroEmailPrefill(email: string): void {
   try {
     sessionStorage.setItem(HERO_EMAIL_PREFILL_KEY, email.trim());
   } catch {
-    // Ignore storage quota errors
+    // Ignore
   }
 }
 
@@ -201,33 +178,6 @@ export function loadConfirmedWaitlist(): ConfirmedWaitlistRecord | null {
   try {
     const raw = sessionStorage.getItem(CONFIRMED_STORAGE_KEY);
     if (raw) return JSON.parse(raw) as ConfirmedWaitlistRecord;
-
-    // Fallback recovery if page refreshed or reopened in same browser
-    const localRaw = localStorage.getItem(LOCAL_WAITLIST_ENTRIES_KEY);
-    if (localRaw) {
-      const list: WaitlistDbRow[] = JSON.parse(localRaw);
-      if (Array.isArray(list) && list.length > 0) {
-        const last = list[list.length - 1];
-        const recovered: ConfirmedWaitlistRecord = {
-          firstName: last.first_name,
-          lastName: last.last_name,
-          email: last.email,
-          phone: last.phone,
-          whatsapp: last.whatsapp,
-          whatsappConfirmedByUser: true,
-          dateOfBirth: last.date_of_birth,
-          alreadyOnWaitlist: false,
-          confirmedAt: last.created_at,
-          selectedCourseId: last.course_id,
-          selectedCourseTitle: last.course_title,
-          courseFee: last.course_fee,
-          promoCode: last.promo_code,
-          finalFee: last.final_fee,
-        };
-        sessionStorage.setItem(CONFIRMED_STORAGE_KEY, JSON.stringify(recovered));
-        return recovered;
-      }
-    }
     return null;
   } catch {
     return null;
@@ -239,6 +189,110 @@ export interface OtpDispatchResult {
   error?: string;
   isRateLimited?: boolean;
   demoMode?: boolean;
+}
+
+export function normalizeOtpDigits(raw: string): string {
+  if (!raw) return '';
+  const banglaDigits = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+  let out = raw.trim();
+  for (let i = 0; i < 10; i++) {
+    out = out.split(banglaDigits[i]).join(String(i));
+  }
+  return out.replace(/\D/g, '');
+}
+
+export function translateSupabaseAuthError(rawMessage?: string): string {
+  const msg = (rawMessage || '').toLowerCase();
+  if (!msg) return 'সার্ভারে একটি ত্রুটি হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।';
+  if (msg.includes('failed to fetch') || msg.includes('networkerror') || msg.includes('load failed')) {
+    return 'সার্ভারে (Supabase) সংযোগ করা যাচ্ছে না। অনুগ্রহ করে ইন্টারনেট সংযোগ ও Supabase প্রজেক্ট চালু আছে কিনা পরীক্ষা করুন।';
+  }
+  if (msg.includes('invalid login credentials') || msg.includes('invalid credentials')) {
+    return 'ইমেইল অথবা পাসওয়ার্ড সঠিক নয়। অনুগ্রহ করে সঠিক তথ্য দিন অথবা "পাসওয়ার্ড ভুলে গেছেন?" ব্যবহার করুন।';
+  }
+  if (msg.includes('different from the old password') || msg.includes('same password')) {
+    return 'নতুন পাসওয়ার্ডটি আপনার আগের পাসওয়ার্ড থেকে আলাদা হতে হবে।';
+  }
+  if (msg.includes('password should be at least') || msg.includes('weak_password') || msg.includes('weak password')) {
+    return 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।';
+  }
+  if (msg.includes('email not confirmed')) {
+    return 'আপনার ইমেইল এখনো ভেরিফাই করা হয়নি। অনুগ্রহ করে Gmail কোড দিয়ে ভেরিফাই করুন।';
+  }
+  if (msg.includes('rate limit') || msg.includes('too many') || msg.includes('once every') || msg.includes('security purposes')) {
+    return 'অল্প সময়ের মধ্যে অনেকবার অনুরোধ করা হয়েছে। অনুগ্রহ করে ১ মিনিট অপেক্ষা করে আবার চেষ্টা করুন।';
+  }
+  if (msg.includes('expired')) {
+    return 'ভেরিফিকেশন কোডের মেয়াদ শেষ হয়ে গেছে অথবা কোডটি ইতিমধ্যে ব্যবহৃত হয়েছে। অনুগ্রহ করে “আবার কোড পাঠান” এ ক্লিক করুন।';
+  }
+  if (msg.includes('invalid') || msg.includes('token')) {
+    return 'প্রদত্ত ৬-ডিজিটের কোডটি সঠিক নয় বা মেয়াদোত্তীর্ণ হয়েছে। অনুগ্রহ করে সর্বশেষ প্রাপ্ত কোডটি দিন।';
+  }
+  if (msg.includes('signups not allowed')) {
+    return 'এই ইমেইলে কোনো নিবন্ধিত অ্যাকাউন্ট পাওয়া যায়নি। অনুগ্রহ করে প্রথমে রেজিস্ট্রেশন করুন।';
+  }
+  return rawMessage || 'ভেরিফিকেশন প্রক্রিয়ায় একটি ত্রুটি হয়েছে।';
+}
+
+export async function verifySupabaseEmailOtp(
+  email: string,
+  rawToken: string
+): Promise<{ success: boolean; userId?: string; error?: string }> {
+  const normalizedEmail = email.trim().toLowerCase();
+  const cleanToken = normalizeOtpDigits(rawToken);
+
+  if (cleanToken.length !== 6) {
+    return {
+      success: false,
+      error: 'অনুগ্রহ করে সঠিক ৬-ডিজিটের ভেরিফিকেশন কোড লিখুন।',
+    };
+  }
+
+  if (!isSupabaseConfigured) {
+    return {
+      success: false,
+      error: 'ডাটাবেস সার্ভিস কনফিগার করা নেই। অনুগ্রহ করে অ্যাডমিনের সাথে যোগাযোগ করুন।',
+    };
+  }
+
+  try {
+    const { data, error } = await supabase.auth.verifyOtp({
+      email: normalizedEmail,
+      token: cleanToken,
+      type: 'email',
+    });
+
+    const userId = data?.session?.user?.id || data?.user?.id;
+    if (!error && userId) {
+      return { success: true, userId };
+    }
+
+    // Fallback for projects configured with magiclink/signup/recovery OTP templates
+    const errLower = (error?.message || '').toLowerCase();
+    if (!errLower.includes('failed to fetch') && !errLower.includes('rate limit')) {
+      for (const fallbackType of ['magiclink', 'signup', 'recovery'] as const) {
+        const retry = await supabase.auth.verifyOtp({
+          email: normalizedEmail,
+          token: cleanToken,
+          type: fallbackType,
+        });
+        const retryUserId = retry.data?.session?.user?.id || retry.data?.user?.id;
+        if (!retry.error && retryUserId) {
+          return { success: true, userId: retryUserId };
+        }
+      }
+    }
+
+    return {
+      success: false,
+      error: translateSupabaseAuthError(error?.message),
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: translateSupabaseAuthError(err?.message || 'Failed to fetch'),
+    };
+  }
 }
 
 /**
@@ -256,11 +310,9 @@ export async function sendEmailVerificationOtp(
   const normalizedEmail = email.trim().toLowerCase();
 
   if (!isSupabaseConfigured) {
-    // Preview fallback when VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY are not yet set
-    await new Promise((resolve) => setTimeout(resolve, 650));
     return {
-      success: true,
-      demoMode: true,
+      success: false,
+      error: 'ডাটাবেস সার্ভিস কনফিগার করা নেই। এই মুহূর্তে রেজিস্ট্রেশন করা যাচ্ছে না।',
     };
   }
 
@@ -273,140 +325,62 @@ export async function sendEmailVerificationOtp(
     });
 
     if (error) {
-      const status = (error as { status?: number }).status;
       const msg = error.message.toLowerCase();
-      if (
-        status === 429 ||
-        msg.includes('rate limit') ||
-        msg.includes('too many requests') ||
-        msg.includes('security purposes') ||
-        msg.includes('60 seconds')
-      ) {
-        return {
-          success: false,
-          isRateLimited: true,
-          error:
-            'Too many verification requests. Please wait 60 seconds before requesting another code.',
-        };
-      }
-
       return {
         success: false,
-        error: error.message || 'Could not send verification email. Please try again.',
+        isRateLimited: msg.includes('rate limit') || msg.includes('too many'),
+        error: translateSupabaseAuthError(error.message),
       };
     }
 
     return { success: true };
-  } catch {
+  } catch (err: any) {
     return {
       success: false,
-      error: 'Network error while contacting authentication server. Please check your connection.',
+      error: translateSupabaseAuthError(err?.message || 'Failed to fetch'),
     };
   }
 }
 
-export interface VerifyAndInsertResult {
-  success: boolean;
-  alreadyOnWaitlist?: boolean;
-  error?: string;
-  isRateLimited?: boolean;
-}
-
 /**
- * Step 2: Verify the 6-digit email OTP (`verifyOtp`), insert the row into `public.waitlist`
- * with `user_id = session.user.id`, clear sessionStorage draft, and sign out.
+ * Trigger confirmation email via server-side proxy
  */
 async function triggerConfirmationEmail(email: string, firstName: string, lastName: string) {
   try {
     await fetch('/api/send-email', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        email,
-        firstName,
-        lastName,
-        action: 'waitlist_confirmed',
-      }),
+      body: JSON.stringify({ email, firstName, lastName, action: 'waitlist_confirmed' }),
     });
   } catch {
-    // Non-blocking email trigger
+    // Non-blocking
   }
 }
 
+/**
+ * Step 2: Verify OTP and Insert into waitlist table.
+ */
 export async function verifyEmailOtpAndInsertWaitlist(
   token: string,
+  email: string,
   formData: WaitlistFormValues
-): Promise<VerifyAndInsertResult> {
-  const cleanToken = token.trim();
-  const normalizedEmail = formData.email.trim().toLowerCase();
+): Promise<{ success: boolean; alreadyOnWaitlist?: boolean; error?: string }> {
+  const normalizedEmail = email.trim().toLowerCase();
 
   if (!isSupabaseConfigured) {
-    await new Promise((resolve) => setTimeout(resolve, 750));
-    if (cleanToken === '000000') {
-      return {
-        success: false,
-        error: 'Invalid or expired verification code. Please check the 6-digit code and try again.',
-      };
-    }
+    return { success: false, error: 'Database service is not configured.' };
+  }
 
-    const confirmed: ConfirmedWaitlistRecord = {
-      firstName: formData.firstName.trim(),
-      lastName: formData.lastName.trim(),
-      email: normalizedEmail,
-      phone: formData.phone,
-      whatsapp: formData.whatsapp,
-      whatsappConfirmedByUser: Boolean(formData.whatsappConfirmedByUser),
-      dateOfBirth: formData.dateOfBirth,
-      alreadyOnWaitlist: false,
-      confirmedAt: new Date().toISOString(),
+  const otpRes = await verifySupabaseEmailOtp(normalizedEmail, token);
+  if (!otpRes.success || !otpRes.userId) {
+    return {
+      success: false,
+      error: otpRes.error || 'ভুল বা মেয়াদোত্তীর্ণ ৬-ডিজিটের ভেরিফিকেশন কোড।',
     };
-    saveConfirmedWaitlist(confirmed);
-    appendLocalWaitlistEntry(formData);
-    clearWaitlistDraft();
-
-    // Persist active session across browser refreshes
-    setCurrentUserSession({
-      id: `local-${Date.now()}`,
-      firstName: formData.firstName.trim(),
-      lastName: formData.lastName.trim(),
-      email: normalizedEmail,
-      phone: formData.phone,
-      whatsapp: formData.whatsapp,
-      status: 'pending',
-      registeredAt: new Date().toISOString(),
-    });
-
-    triggerConfirmationEmail(normalizedEmail, formData.firstName.trim(), formData.lastName.trim());
-    return { success: true, alreadyOnWaitlist: false };
   }
 
   try {
-    const { data: authData, error: verifyError } = await supabase.auth.verifyOtp({
-      email: normalizedEmail,
-      token: cleanToken,
-      type: 'email',
-    });
-
-    if (verifyError || !authData?.session?.user?.id) {
-      const status = (verifyError as { status?: number } | null)?.status;
-      const msg = (verifyError?.message || '').toLowerCase();
-
-      if (status === 429 || msg.includes('rate limit') || msg.includes('too many')) {
-        return {
-          success: false,
-          isRateLimited: true,
-          error: 'Too many verification attempts. Please wait a minute before trying again.',
-        };
-      }
-
-      return {
-        success: false,
-        error:
-          'Invalid or expired 6-digit verification code. Please double-check your email or request a new code.',
-      };
-    }
-
-    const userId = authData.session.user.id;
+    const userId = otpRes.userId;
 
     const { error: insertError } = await supabase.from('waitlist').insert({
       user_id: userId,
@@ -423,17 +397,12 @@ export async function verifyEmailOtpAndInsertWaitlist(
     let alreadyOnWaitlist = false;
 
     if (insertError) {
-      // Postgres 23505 = unique_violation (user_id or email already exists)
-      if (
-        insertError.code === '23505' ||
-        insertError.message.toLowerCase().includes('duplicate key')
-      ) {
+      if (insertError.code === '23505' || insertError.message.toLowerCase().includes('duplicate key')) {
         alreadyOnWaitlist = true;
       } else {
-        await supabase.auth.signOut();
         return {
           success: false,
-          error: insertError.message || 'Could not save your waitlist entry. Please try again.',
+          error: insertError.message || 'Could not save your waitlist entry.',
         };
       }
     }
@@ -444,17 +413,14 @@ export async function verifyEmailOtpAndInsertWaitlist(
       email: normalizedEmail,
       phone: formData.phone,
       whatsapp: formData.whatsapp,
-      whatsappConfirmedByUser: Boolean(formData.whatsappConfirmedByUser),
       dateOfBirth: formData.dateOfBirth,
       alreadyOnWaitlist,
       confirmedAt: new Date().toISOString(),
     };
 
     saveConfirmedWaitlist(confirmed);
-    appendLocalWaitlistEntry(formData);
     clearWaitlistDraft();
 
-    // Persist active user session without signing out
     setCurrentUserSession({
       id: userId,
       firstName: formData.firstName.trim(),
@@ -475,7 +441,7 @@ export async function verifyEmailOtpAndInsertWaitlist(
   } catch {
     return {
       success: false,
-      error: 'An unexpected network error occurred during verification. Please try again.',
+      error: 'ভেরিফিকেশন সম্পন্ন করার সময় একটি অপ্রত্যাশিত ত্রুটি হয়েছে।',
     };
   }
 }
@@ -519,7 +485,7 @@ export function getCachedWaitlistDirectory(): { items: WaitlistPublicDirectoryIt
       }
     }
   } catch {
-    // Ignore
+    return null;
   }
   return null;
 }
@@ -534,9 +500,6 @@ export function setCachedWaitlistDirectory(items: WaitlistPublicDirectoryItem[],
   }
 }
 
-/**
- * Prefetches the directory when drawer opens to ensure zero-flicker instant navigation.
- */
 export async function prefetchWaitlistDirectory(): Promise<void> {
   try {
     const [items, counts] = await Promise.all([
@@ -551,10 +514,6 @@ export async function prefetchWaitlistDirectory(): Promise<void> {
   }
 }
 
-/**
- * Fetches privacy-safe public waitlist directory (ONLY first_name and is_me).
- * Guaranteed at database RPC level: never returns status, created_at, phone, or email.
- */
 export async function fetchWaitlistPublicDirectory(
   searchTerm?: string,
   limit = 100,
@@ -585,37 +544,12 @@ export async function fetchWaitlistPublicDirectory(
         return mapped;
       }
     } catch {
-      // Fall through to local fallback
+      return [];
     }
   }
-
-  // Fallback to local entries
-  try {
-    const raw = localStorage.getItem(LOCAL_WAITLIST_ENTRIES_KEY);
-    if (raw) {
-      const list = JSON.parse(raw) as WaitlistDbRow[];
-      return list
-        .filter((r) => {
-          if (!searchTerm) return true;
-          return (r.first_name || '').toLowerCase().includes(searchTerm.trim().toLowerCase());
-        })
-        .slice(offset, offset + limit)
-        .map((r) => ({
-          id: r.id || `loc-${Math.random()}`,
-          first_name: r.first_name || '',
-          is_me: userEmail ? (r.email || '').toLowerCase() === userEmail.toLowerCase() : false,
-        }));
-    }
-  } catch {
-    // Ignore
-  }
-
   return [];
 }
 
-/**
- * Fetches accurate waitlist total count across all students.
- */
 export async function fetchWaitlistAggregateCounts(): Promise<WaitlistCounts> {
   if (isSupabaseConfigured) {
     try {
@@ -625,20 +559,9 @@ export async function fetchWaitlistAggregateCounts(): Promise<WaitlistCounts> {
         return { total };
       }
     } catch {
-      // Fall through
+      return { total: 0 };
     }
   }
-
-  try {
-    const raw = localStorage.getItem(LOCAL_WAITLIST_ENTRIES_KEY);
-    if (raw) {
-      const list = JSON.parse(raw) as WaitlistDbRow[];
-      return { total: list.length };
-    }
-  } catch {
-    // Ignore
-  }
-
   return { total: 0 };
 }
 
@@ -665,6 +588,3 @@ export async function fetchUnifiedPublicWaitlist(cursor?: string): Promise<Publi
   }
   return { total: 0, items: [], nextCursor: null };
 }
-
-
-

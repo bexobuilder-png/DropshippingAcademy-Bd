@@ -20,7 +20,7 @@ export const supabase: SupabaseClient = createClient(
   {
     auth: {
       persistSession: true,
-      autoRefreshToken: false,
+      autoRefreshToken: true,
       detectSessionInUrl: false,
     },
   }

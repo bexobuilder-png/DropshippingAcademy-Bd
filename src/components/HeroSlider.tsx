@@ -212,7 +212,7 @@ export const HeroSlider: React.FC<HeroSliderProps> = ({ slides, onCtaClick }) =>
                 {/* Live Cohort Badge */}
                 <div className="absolute top-3.5 left-3.5 px-3 py-1 rounded-[50px] bg-[#fbf9ef]/95 text-[#171412] text-[11px] font-extrabold tracking-wide border border-[#171412] backdrop-blur-md flex items-center gap-1.5">
                   <span className="w-2 h-2 rounded-full bg-[#ff7722]"></span>
-                  <span>{t('লাইভ ব্যাচ ০১', 'Live Cohort 01')}</span>
+                  <span>{t('ড্রপশিপিং একাডেমি', 'Dropshipping Academy')}</span>
                 </div>
 
                 {/* Floating Script Tag */}
